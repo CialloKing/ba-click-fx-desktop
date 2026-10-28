@@ -92,3 +92,33 @@
 
 日志中的 `*.ReportFailed`、`Performance.IntervalFormattingFailed`、`Log.RecordTruncated`
 以及 `Log.Health.*` 表示诊断本身可能不完整，应先检查它们再解释缺失数据。
+
+## 运行阶段与后台性能窗口
+
+`Cpu.ControlSnapshot`、`Simulation`、`Snapshot`、`RoiPrepare`、`DiagnosticService`、
+`LoopWork`、`WgcAcquire`、`WgcClose` 补充原有 CPU 指标。单位仍是微秒，表示实际经过时间，
+包含线程被调度出去的时间，不是线程 CPU 周期。`FrameTotal` 原有边界不变；`LoopWork`
+覆盖一次完整主循环迭代并扣除显式帧等待与空闲等待，可能包含没有呈现的迭代。
+各阶段按实际调用采样，`DiagnosticService` 一次循环可能有多个样本，不能直接相加平均值。
+帧等待继续见 `FramePacing.Wait` 指标；原有 `Cpu.WgcOwnedCopySubmit` 保留纹理复制提交计时。
+
+`DisplayInstance_<id>_.PresentInterval` 按显示会话记录连续有效 Present 返回后的间隔。
+空闲、暂停、抑制、设备恢复会重置连续性，恢复首帧不生成间隔样本；它不代表物理扫描输出。
+最多保留 64 个会话、每个指标 4096 个样本；`Display.PresentIntervalDroppedSamples` 显式记录
+超出会话槽位的样本，具体指标的 `DroppedSamples` 记录超过该指标采样容量的样本。
+`Materials.MapCalls` / `Materials.DrawCalls` 只统计成功提交的材质顶点批次，排除 Bloom/最终合成。
+
+周期 `Performance.Interval` 使用采集、等待、后台处理三个预分配窗口，单个后台线程汇总和写盘。
+`Window.Sequence` 为采集顺序；`Window.CaptureBeginUnixMs/EndUnixMs` 给出采集时间，
+`Event.Utc` 仍是实际写日志的时间。采集时冻结配置、输出尺寸、背景状态和暂停状态。
+进程内存等资源信息仍按报告执行时间采样，见 `Process.Resources.Scope`。
+
+`Diagnostics.AsyncEnabled` 表示是否使用后台线程；`Diagnostics.Queue.WindowCapacity=3`、
+`PendingCapacity=1` 说明固定容量。`DroppedReports` 累计队列已满、短暂锁竞争或冻结配置失败时
+放弃的报告，序号可出现间隔；渲染线程不会等待。`DelayUs` 是采集结束到报告开始的耗时，
+不含汇总和写盘；`WorkerFailures` 统计报告回调抛出的异常，不替代现有格式化/日志健康诊断。
+`Diagnostics.Previous*` 继续指上一次已完成报告的耗时；开启后台线程后它不再是渲染线程停顿。
+
+正常退出会排空等待任务并写入非空末次窗口。后台线程或窗口初始化失败时记录一次
+`Performance.AsyncFallback` 并保留同步路径。只有周期性能报告改为后台执行，其他诊断事件
+保持原行为。验证环境和剩余验收项见 [第一轮性能报告](../validation/runtime-performance-2026-10-29.md)。
