@@ -310,6 +310,7 @@ public:
             bafx::core::MonotonicTime observedAt) const;
     void recordPresentationTiming(RuntimePerformanceWindow& window, bool continuous) noexcept;
     void resetPresentationTiming() noexcept;
+    bafx::fx::FrameSnapshot& prepareSnapshot(bafx::fx::SimulationTime time, bool enabled);
     void resetFramePacing() noexcept;
     void markRenderFaulted() noexcept;
     void markOutputContractFaulted() noexcept;
@@ -342,6 +343,7 @@ private:
     std::optional<bafx::windows::DisplayColorCapabilities> colorCapabilities_{};
     bafx::windows::CompositionRenderer renderer_;
     bafx::fx::SimulationRuntime simulation_;
+    bafx::fx::FrameSnapshotWorkspace snapshotWorkspace_{};
     bafx::fx::SimulationTimeline timeline_{};
     bafx::windows::DisplayColorMonitor colorMonitor_{};
     bafx::core::MonotonicTime minimumFramePeriod_{};

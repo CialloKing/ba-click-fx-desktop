@@ -453,60 +453,101 @@ SimulationEffectsMode SimulationRuntime::effectsMode() const noexcept
     return effectsMode_;
 }
 
-FrameSnapshot SimulationRuntime::snapshot(
-    const Viewport viewport,
-    const SimulationTime time) const
+void FrameSnapshotWorkspace::reset()
 {
-    FrameSnapshot combined{};
-    for (const RuntimeInstance& runtimeInstance : instances_)
+    for (auto& stroke : frame.trailStrokes)
     {
-        FrameSnapshot current = runtimeInstance.simulation.snapshot(viewport, time);
-        combined.active = combined.active || current.active;
-        combined.pointerHeld = combined.pointerHeld || current.pointerHeld;
-        combined.sprites.insert(
-            combined.sprites.end(),
-            std::make_move_iterator(current.sprites.begin()),
-            std::make_move_iterator(current.sprites.end()));
+        stroke.points.clear();
+        spareStrokes.push_back(std::move(stroke));
+    }
+    frame.trailStrokes.clear();
+    frame.sprites.clear();
+    sortScratch.clear();
+    frame.trail.clear();
+    frame.trailWidthPixels = 0.0F;
+    frame.trailOpacity = 1.0F;
+    frame.globalOpacity = 1.0F;
+    frame.active = false;
+    frame.pointerHeld = false;
+}
 
-        if (!current.trail.empty())
+FrameSnapshot SimulationRuntime::snapshot(const Viewport viewport, const SimulationTime time) const
+{
+    FrameSnapshotWorkspace workspace;
+    auto& frame = snapshotInto(viewport, time, workspace);
+    if (!frame.trailStrokes.empty())
+    {
+        frame.trail = frame.trailStrokes.back().points;
+    }
+    return std::move(frame);
+}
+
+FrameSnapshot& SimulationRuntime::snapshotInto(const Viewport viewport,
+    const SimulationTime time, FrameSnapshotWorkspace& workspace) const
+{
+    workspace.reset();
+    auto& combined = workspace.frame;
+    const auto append = [&](const Simulation& simulation)
+    {
+        TrailStroke stroke;
+        if (!workspace.spareStrokes.empty())
         {
-            combined.trailStrokes.push_back(TrailStroke{
-                std::move(current.trail),
-                current.trailWidthPixels});
+            stroke = std::move(workspace.spareStrokes.back());
+            workspace.spareStrokes.pop_back();
         }
+        simulation.appendSnapshot(viewport, time, combined, stroke.points);
+        stroke.widthPixels = combined.trailWidthPixels;
+        stroke.opacity = 1.0F;
+        if (!stroke.points.empty())
+        {
+            combined.trailStrokes.push_back(std::move(stroke));
+        }
+        else
+        {
+            workspace.spareStrokes.push_back(std::move(stroke));
+        }
+    };
+    for (const auto& instance : instances_)
+    {
+        append(instance.simulation);
     }
     if (alwaysOnTrail_.has_value())
     {
-        FrameSnapshot current = alwaysOnTrail_->snapshot(viewport, time);
-        combined.active = combined.active || current.active;
-        combined.sprites.insert(
-            combined.sprites.end(),
-            std::make_move_iterator(current.sprites.begin()),
-            std::make_move_iterator(current.sprites.end()));
-        if (!current.trail.empty())
-        {
-            combined.trailStrokes.push_back(TrailStroke{
-                std::move(current.trail),
-                current.trailWidthPixels});
-        }
+        const bool held = combined.pointerHeld;
+        append(*alwaysOnTrail_);
+        combined.pointerHeld = held;
     }
+    combined.trailWidthPixels = combined.trailStrokes.empty()
+        ? 0.0F : combined.trailStrokes.back().widthPixels;
 
-    // Keep the newest stroke in the single-stroke fields while renderers move
-    // to the lossless collection; joining strokes would draw a false bridge.
-    if (!combined.trailStrokes.empty())
+    // One stable merge sort preserves activation order within each render queue.
+    // Its scratch capacity survives frames instead of std::stable_sort allocating.
+    if (std::is_sorted(combined.sprites.begin(), combined.sprites.end(),
+        [](const Sprite& left, const Sprite& right)
+        {
+            return left.renderQueue < right.renderQueue;
+        }))
     {
-        const TrailStroke& newest = combined.trailStrokes.back();
-        combined.trail = newest.points;
-        combined.trailWidthPixels = newest.widthPixels;
+        return combined;
     }
-
-    std::stable_sort(
-        combined.sprites.begin(),
-        combined.sprites.end(),
-        [](const Sprite& lhs, const Sprite& rhs)
+    const auto count = combined.sprites.size();
+    auto& scratch = workspace.sortScratch;
+    scratch.resize(count);
+    for (std::size_t width = 1U; width < count; width *= 2U)
+    {
+        for (std::size_t from = 0U; from < count; from += width * 2U)
         {
-            return lhs.renderQueue < rhs.renderQueue;
-        });
+            const auto middle = std::min(from + width, count);
+            const auto to = std::min(from + width * 2U, count);
+            std::merge(combined.sprites.begin() + from, combined.sprites.begin() + middle,
+                combined.sprites.begin() + middle, combined.sprites.begin() + to,
+                scratch.begin() + from, [](const Sprite& left, const Sprite& right)
+                {
+                    return left.renderQueue < right.renderQueue;
+                });
+        }
+        combined.sprites.swap(scratch);
+    }
     return combined;
 }
 

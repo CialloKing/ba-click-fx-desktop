@@ -603,6 +603,13 @@ bool OverlayWindow::pointerEventsPending() const noexcept
 std::vector<PointerEvent> OverlayWindow::takePointerEvents() noexcept
 {
     std::vector<PointerEvent> events;
+    takePointerEvents(events);
+    return events;
+}
+
+void OverlayWindow::takePointerEvents(std::vector<PointerEvent>& events) noexcept
+{
+    events.clear();
     events.swap(pendingPointerEvents_);
     pendingPointerEvents_.reserve(64);
     if (events.size() > pointerEventCompactionThreshold)
@@ -611,7 +618,6 @@ std::vector<PointerEvent> OverlayWindow::takePointerEvents() noexcept
         events = compactPointerEventBacklog(std::move(events));
         pointerQueueDiagnostics_.compactedMoveEvents += before - events.size();
     }
-    return events;
 }
 
 PointerQueueDiagnostics OverlayWindow::takePointerQueueDiagnostics() noexcept

@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <span>
+#include <memory>
 #include <vector>
 
 namespace bafx::core
@@ -30,6 +31,23 @@ struct UnityTrailMesh
 {
     std::vector<UnityTrailVertex> vertices{};
 };
+
+class UnityTrailMeshWorkspace final
+{
+public:
+    UnityTrailMeshWorkspace();
+    ~UnityTrailMeshWorkspace();
+    UnityTrailMeshWorkspace(const UnityTrailMeshWorkspace&) = delete;
+    UnityTrailMeshWorkspace& operator=(const UnityTrailMeshWorkspace&) = delete;
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> implementation_;
+    friend void makeUnityTrailMeshInto(std::span<const UnityTrailPoint>, float,
+        UnityTrailMesh&, UnityTrailMeshWorkspace&) noexcept;
+};
+
+void makeUnityTrailMeshInto(std::span<const UnityTrailPoint> points, float width,
+    UnityTrailMesh& mesh, UnityTrailMeshWorkspace& workspace) noexcept;
 
 [[nodiscard]] UnityTrailMesh makeUnityTrailMesh(
     std::span<const UnityTrailPoint> points,

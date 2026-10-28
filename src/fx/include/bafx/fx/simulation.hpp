@@ -201,6 +201,9 @@ public:
     [[nodiscard]] SimulationEffectsMode effectsMode() const noexcept;
 
     [[nodiscard]] FrameSnapshot snapshot(Viewport viewport, SimulationTime time) const;
+    // Runtime gathers unsorted instances directly into one owned frame.
+    void appendSnapshot(Viewport viewport, SimulationTime time,
+        FrameSnapshot& frame, std::vector<TrailPoint>& trail) const;
     [[nodiscard]] bool hasDrawableContent(SimulationTime time) const noexcept;
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool pointerHeld() const noexcept;

@@ -2280,6 +2280,17 @@ DisplaySessionColorRefreshStatus DisplaySession::refreshColorCapabilities(
     return DisplaySessionColorRefreshStatus::Unavailable;
 }
 
+bafx::fx::FrameSnapshot& DisplaySession::prepareSnapshot(
+    const bafx::fx::SimulationTime time, const bool enabled)
+{
+    if (!enabled)
+    {
+        snapshotWorkspace_.reset();
+        return snapshotWorkspace_.frame;
+    }
+    return simulation_.snapshotInto({window_.size().width, window_.size().height}, time, snapshotWorkspace_);
+}
+
 void DisplaySession::recordPresentedFrame(
     const bool drawable,
     const bafx::core::MonotonicTime startedAt) noexcept

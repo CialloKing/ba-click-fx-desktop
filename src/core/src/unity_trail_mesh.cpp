@@ -1,6 +1,7 @@
 #include "bafx/core/unity_trail_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -46,7 +47,7 @@ struct Join
     Vec2 inner{};
     float innerTransverse{0.5F};
     float outerTransverse{0.5F};
-    std::vector<Vec2> outerArc{};
+    std::array<Vec2, unityTrailCornerVertexCount + 2U> outerArc{};
 };
 
 [[nodiscard]] Vec2 add(const Vec2 a, const Vec2 b) noexcept
@@ -122,19 +123,44 @@ void appendClockwiseTriangle(
 
 }
 
+struct UnityTrailMeshWorkspace::Implementation
+{
+    std::vector<float> distances{};
+    std::vector<Segment> segments{};
+    std::vector<std::optional<Join>> joins{};
+};
+
+UnityTrailMeshWorkspace::UnityTrailMeshWorkspace()
+    : implementation_(std::make_unique<Implementation>())
+{
+}
+
+UnityTrailMeshWorkspace::~UnityTrailMeshWorkspace() = default;
+
 UnityTrailMesh makeUnityTrailMesh(
     const std::span<const UnityTrailPoint> points,
     const float width) noexcept
 {
     UnityTrailMesh mesh{};
+    UnityTrailMeshWorkspace workspace;
+    makeUnityTrailMeshInto(points, width, mesh, workspace);
+    return mesh;
+}
+
+void makeUnityTrailMeshInto(const std::span<const UnityTrailPoint> points, const float width,
+    UnityTrailMesh& mesh, UnityTrailMeshWorkspace& workspace) noexcept
+{
+    mesh.vertices.clear();
     if (points.size() < 2U || !std::isfinite(width) || width <= 0.0F)
     {
-        return mesh;
+        return;
     }
 
     const float halfWidth = width * 0.5F;
-    std::vector<float> distances(points.size(), 0.0F);
-    std::vector<Segment> segments(points.size());
+    auto& distances = workspace.implementation_->distances;
+    auto& segments = workspace.implementation_->segments;
+    distances.assign(points.size(), 0.0F);
+    segments.assign(points.size(), Segment{});
     for (std::size_t index = 1U; index < points.size(); ++index)
     {
         const Vec2 from{points[index - 1U].x, points[index - 1U].y};
@@ -166,10 +192,11 @@ UnityTrailMesh makeUnityTrailMesh(
     const float totalLength = distances.back();
     if (!std::isfinite(totalLength) || totalLength <= minimumSegmentLength)
     {
-        return mesh;
+        return;
     }
 
-    std::vector<std::optional<Join>> joins(points.size());
+    auto& joins = workspace.implementation_->joins;
+    joins.assign(points.size(), std::nullopt);
     for (std::size_t pointIndex = 1U;
          pointIndex + 1U < points.size();
          ++pointIndex)
@@ -230,16 +257,15 @@ UnityTrailMesh makeUnityTrailMesh(
         join.inner = inner;
         join.innerTransverse = innerSign > 0.0F ? 1.0F : 0.0F;
         join.outerTransverse = innerSign > 0.0F ? 0.0F : 1.0F;
-        join.outerArc.reserve(unityTrailCornerVertexCount + 2U);
         const std::size_t arcSteps = unityTrailCornerVertexCount + 1U;
         for (std::size_t step = 0U; step <= arcSteps; ++step)
         {
             const float angle = outerStartAngle
                 + turnAngle * static_cast<float>(step)
                     / static_cast<float>(arcSteps);
-            join.outerArc.push_back(Vec2{
+            join.outerArc[step] = Vec2{
                 point.x + std::cos(angle) * halfWidth,
-                point.y + std::sin(angle) * halfWidth});
+                point.y + std::sin(angle) * halfWidth};
         }
 
         if (innerSign > 0.0F)
@@ -337,7 +363,7 @@ UnityTrailMesh makeUnityTrailMesh(
             makeVertex(endTip, 1.0F, 0.5F),
             makeVertex(last->toRight, 1.0F, 0.0F));
     }
-    return mesh;
+    return;
 }
 
 Float3 evaluateUnityTrailColor(const float progress) noexcept

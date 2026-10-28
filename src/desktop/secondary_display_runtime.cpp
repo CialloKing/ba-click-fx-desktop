@@ -626,9 +626,8 @@ SecondaryRenderSummary renderSecondarySessions(
         }
 
         const auto snapshotStartedAt = std::chrono::steady_clock::now();
-        bafx::fx::FrameSnapshot snapshot = session.automaticSuppressed() || session.automaticClearPending()
-            ? bafx::fx::FrameSnapshot{}
-            : session.simulation().snapshot(toViewport(session.window().size()), renderTime);
+        auto& snapshot = session.prepareSnapshot(renderTime,
+            !session.automaticSuppressed() && !session.automaticClearPending());
         applyVisualConfig(snapshot, config);
         if (performanceWindow != nullptr)
         {

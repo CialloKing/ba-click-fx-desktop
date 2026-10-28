@@ -231,6 +231,17 @@ BAFX_TEST(overlay_defers_dpi_placement_to_the_render_owner)
     const std::vector<PointerEvent> events = window.takePointerEvents();
     BAFX_CHECK(events.size() == 1U);
     BAFX_CHECK(events.front().kind == PointerEventKind::Cancel);
+    std::vector<PointerEvent> reusable;
+    reusable.reserve(128U);
+    reusable.push_back(events.front());
+    window.takePointerEvents(reusable);
+    BAFX_CHECK(reusable.empty());
+    SendMessageW(window.handle(), WM_DPICHANGED, MAKEWPARAM(144U, 144U),
+        reinterpret_cast<LPARAM>(&suggested));
+    window.takePointerEvents(reusable);
+    BAFX_CHECK(reusable.size() == 1U);
+    BAFX_CHECK(reusable.front().kind == PointerEventKind::Cancel);
+    BAFX_CHECK(reusable.capacity() >= 128U);
 }
 
 BAFX_TEST(overlay_applies_physical_monitor_bounds)

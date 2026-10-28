@@ -1044,12 +1044,27 @@ bool Simulation::hasVisibleSystemsAfterFrame(
 FrameSnapshot Simulation::snapshot(const Viewport viewport, const SimulationTime time) const
 {
     FrameSnapshot frame{};
-    frame.active = active_;
-    frame.pointerHeld = pointerHeld_;
+    appendSnapshot(viewport, time, frame, frame.trail);
+    std::stable_sort(
+        frame.sprites.begin(),
+        frame.sprites.end(),
+        [](const Sprite& lhs, const Sprite& rhs)
+        {
+            return lhs.renderQueue < rhs.renderQueue;
+        });
+    return frame;
+}
+
+void Simulation::appendSnapshot(const Viewport viewport, const SimulationTime time,
+    FrameSnapshot& frame, std::vector<TrailPoint>& trail) const
+{
+    trail.clear();
+    frame.active = frame.active || active_;
+    frame.pointerHeld = frame.pointerHeld || pointerHeld_;
     frame.trailWidthPixels = trailWidthWorld * worldToPixels(viewport);
     if (!active_ || viewport.width == 0U || viewport.height == 0U)
     {
-        return frame;
+        return;
     }
 
     const ClickParticleStepStates particleStates = particleStepStatesAt(time);
@@ -1184,20 +1199,12 @@ FrameSnapshot Simulation::snapshot(const Viewport viewport, const SimulationTime
                 static_cast<float>(
                     ageSeconds(snapshotTrailTime, point.createdAt)
                         / effectiveTrailLifetime));
-            frame.trail.push_back(TrailPoint{
+            trail.push_back(TrailPoint{
                 worldToScreen(point.world, viewport),
                 normalizedAge});
         }
     }
 
-    std::stable_sort(
-        frame.sprites.begin(),
-        frame.sprites.end(),
-        [](const Sprite& lhs, const Sprite& rhs)
-        {
-            return lhs.renderQueue < rhs.renderQueue;
-        });
-    return frame;
 }
 
 bool Simulation::hasDrawableContent(const SimulationTime time) const noexcept

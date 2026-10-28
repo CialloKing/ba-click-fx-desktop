@@ -2496,6 +2496,8 @@ int runApplication(
     readyDisplaySessions.reserve(8U);
     bafx::core::MonotonicTime lastSpout2HeartbeatAt =
         clock.now() - spout2HeartbeatPeriod;
+    std::vector<bafx::windows::PointerEvent> pointerEvents;
+    pointerEvents.reserve(64U);
     while (!quit && !hostWindow.closeRequested())
     {
         bafx::desktop::ScopedCpuMetric loopWork(performanceWindow, bafx::desktop::CpuStage::LoopWork);
@@ -4473,8 +4475,7 @@ int runApplication(
             options.demoAgeMilliseconds.has_value() && demoStartedAt.has_value()
             ? *demoStartedAt + std::chrono::milliseconds(*options.demoAgeMilliseconds)
             : simulationTimeline.fromWallTime(wallTime);
-        std::vector<bafx::windows::PointerEvent> pointerEvents =
-            hostWindow.takePointerEvents();
+        hostWindow.takePointerEvents(pointerEvents);
         const std::size_t pointerEventsBeforeHostCompaction =
             pointerEvents.size();
         pointerEvents = bafx::windows::coalescePointerMoves(
@@ -4565,10 +4566,8 @@ int runApplication(
         if (renderCoordinatorThisIteration)
         {
             const auto snapshotStartedAt = std::chrono::steady_clock::now();
-            bafx::fx::FrameSnapshot snapshot = displaySession.effectsEnabled()
-                && !automaticSuppressed && !displaySession.automaticClearPending()
-                ? simulation.snapshot(bafx::desktop::toViewport(window.size()), renderTime)
-                : bafx::fx::FrameSnapshot{};
+            auto& snapshot = displaySession.prepareSnapshot(renderTime, displaySession.effectsEnabled()
+                && !automaticSuppressed && !displaySession.automaticClearPending());
             bafx::desktop::applyVisualConfig(snapshot, config);
             performanceWindow.addCpuStage(bafx::desktop::CpuStage::Snapshot,
                 std::chrono::steady_clock::now() - snapshotStartedAt);

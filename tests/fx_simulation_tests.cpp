@@ -10,6 +10,7 @@
 #include <chrono>
 #include <limits>
 #include <vector>
+#include <tuple>
 
 using namespace bafx::fx;
 using namespace std::chrono_literals;
@@ -2657,4 +2658,69 @@ BAFX_TEST(explicit_runtime_seed_replays_the_same_particle_state)
             firstFrame.sprites[index],
             secondFrame.sprites[index]);
     }
+}
+
+BAFX_TEST(runtime_workspace_matches_independent_snapshots_and_resets_visual_state)
+{
+    SimulationRuntime runtime;
+    Simulation first(20260716U);
+    Simulation second(20260716U + 0x9E3779B97F4A7C15ULL);
+    runtime.pointerDown({100.0F, 100.0F}, goldenViewport, 0ns);
+    first.pointerDown({100.0F, 100.0F}, goldenViewport, 0ns);
+    runtime.advance(1ns);
+    first.advance(1ns);
+    runtime.pointerMove({400.0F, 100.0F}, goldenViewport, 40ms);
+    first.pointerMove({400.0F, 100.0F}, goldenViewport, 40ms);
+    runtime.pointerUp(50ms);
+    first.pointerUp(50ms);
+    runtime.pointerDown({700.0F, 300.0F}, goldenViewport, 60ms);
+    second.pointerDown({700.0F, 300.0F}, goldenViewport, 60ms);
+    runtime.advance(61ms);
+    first.advance(61ms);
+    second.advance(61ms);
+    runtime.pointerMove({1000.0F, 300.0F}, goldenViewport, 100ms);
+    second.pointerMove({1000.0F, 300.0F}, goldenViewport, 100ms);
+    auto expected = first.snapshot(goldenViewport, 100ms).sprites;
+    const auto next = second.snapshot(goldenViewport, 100ms);
+    expected.insert(expected.end(), next.sprites.begin(), next.sprites.end());
+    std::stable_sort(expected.begin(), expected.end(), [](const Sprite& a, const Sprite& b)
+    {
+        return a.renderQueue < b.renderQueue;
+    });
+    const auto values = [](const Sprite& s)
+    {
+        return std::make_tuple(s.kind, s.renderQueue, s.centerPixels.x, s.centerPixels.y,
+            s.sizePixels, s.rotationRadians, s.color.r, s.color.g, s.color.b, s.color.a,
+            s.artisticIntensity, s.dissolveThreshold, s.atlasFrame, s.contributesBloom,
+            s.globalScalePivotPixels.x, s.globalScalePivotPixels.y, s.scaleCenterWithGlobalScale);
+    };
+    FrameSnapshotWorkspace workspace;
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        auto& actual = runtime.snapshotInto(goldenViewport, 100ms, workspace);
+        BAFX_CHECK(actual.sprites.size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i)
+        {
+            BAFX_CHECK(values(actual.sprites[i]) == values(expected[i]));
+        }
+        BAFX_CHECK(actual.trail.empty());
+        BAFX_CHECK(actual.trailStrokes.size() == 2U);
+        BAFX_CHECK(actual.trailStrokes.back().points.size() == next.trail.size());
+        BAFX_CHECK(actual.trailStrokes.back().points.back().positionPixels.x
+            == next.trail.back().positionPixels.x);
+        BAFX_CHECK(actual.globalOpacity == 1.0F);
+        BAFX_CHECK(actual.trailStrokes.front().opacity == 1.0F);
+        actual.globalOpacity = 0.25F;
+        actual.trailStrokes.front().opacity = 0.5F;
+    }
+    const auto capacity = workspace.frame.sprites.capacity();
+    runtime.discardActiveEffects();
+    const auto& empty = runtime.snapshotInto(goldenViewport, 200ms, workspace);
+    BAFX_CHECK(empty.sprites.empty());
+    BAFX_CHECK(empty.trailStrokes.empty());
+    BAFX_CHECK(!empty.active && !empty.pointerHeld);
+    BAFX_CHECK(empty.globalOpacity == 1.0F);
+    BAFX_CHECK(empty.sprites.capacity() == capacity);
+    BAFX_CHECK(workspace.spareStrokes.size() == 2U);
+    BAFX_CHECK(workspace.spareStrokes.front().points.empty());
 }

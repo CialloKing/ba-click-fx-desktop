@@ -22,6 +22,14 @@ struct SimulationInputDiagnostics final
     std::uint64_t ambientEnds{0U};
 };
 
+struct FrameSnapshotWorkspace final
+{
+    FrameSnapshot frame{};
+    std::vector<Sprite> sortScratch{};
+    std::vector<TrailStroke> spareStrokes{};
+    void reset();
+};
+
 class SimulationRuntime final
 {
 public:
@@ -74,6 +82,9 @@ public:
     [[nodiscard]] SimulationEffectsMode effectsMode() const noexcept;
 
     [[nodiscard]] FrameSnapshot snapshot(Viewport viewport, SimulationTime time) const;
+    // The Host consumes trailStrokes; the value API additionally fills legacy trail.
+    FrameSnapshot& snapshotInto(Viewport viewport, SimulationTime time,
+        FrameSnapshotWorkspace& workspace) const;
     // Pressed FX instances retain Unity's presentation-bound cleanup. The
     // ambient instance may stay allocated only as a future Move anchor, so it
     // requires frames only while it still owns visible geometry.

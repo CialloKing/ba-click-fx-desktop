@@ -327,6 +327,7 @@ public:
     [[nodiscard]] WindowResizeDiagnostics takeWindowResizeDiagnostics() noexcept;
     [[nodiscard]] bool pointerEventsPending() const noexcept;
     [[nodiscard]] std::vector<PointerEvent> takePointerEvents() noexcept;
+    void takePointerEvents(std::vector<PointerEvent>& events) noexcept;
     [[nodiscard]] PointerQueueDiagnostics takePointerQueueDiagnostics() noexcept;
     [[nodiscard]] PointerHealthSnapshot pointerHealth() const noexcept;
     void setPointerButtonPolicy(PointerButtonPolicy policy) noexcept;

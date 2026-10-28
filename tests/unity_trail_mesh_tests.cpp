@@ -118,3 +118,30 @@ BAFX_TEST(unity_trail_rejects_empty_degenerate_and_nonfinite_widths)
         line,
         std::numeric_limits<float>::infinity()).vertices.empty());
 }
+
+BAFX_TEST(unity_trail_workspace_reuses_capacity_without_stale_vertices)
+{
+    const std::array points{UnityTrailPoint{0.0F, 0.0F}, UnityTrailPoint{10.0F, 0.0F},
+        UnityTrailPoint{10.0F, 10.0F}};
+    const auto expected = makeUnityTrailMesh(points, 2.0F);
+    UnityTrailMesh mesh;
+    UnityTrailMeshWorkspace workspace;
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        makeUnityTrailMeshInto(points, 2.0F, mesh, workspace);
+        BAFX_CHECK(mesh.vertices.size() == expected.vertices.size());
+        for (std::size_t i = 0; i < mesh.vertices.size(); ++i)
+        {
+            BAFX_CHECK(mesh.vertices[i].x == expected.vertices[i].x);
+            BAFX_CHECK(mesh.vertices[i].y == expected.vertices[i].y);
+            BAFX_CHECK(mesh.vertices[i].progress == expected.vertices[i].progress);
+            BAFX_CHECK(mesh.vertices[i].transverse == expected.vertices[i].transverse);
+        }
+        const auto capacity = mesh.vertices.capacity();
+        makeUnityTrailMeshInto(points, 0.0F, mesh, workspace);
+        BAFX_CHECK(mesh.vertices.empty());
+        BAFX_CHECK(mesh.vertices.capacity() == capacity);
+        makeUnityTrailMeshInto({}, 2.0F, mesh, workspace);
+        BAFX_CHECK(mesh.vertices.empty());
+    }
+}

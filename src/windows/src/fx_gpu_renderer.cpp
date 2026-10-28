@@ -60,6 +60,14 @@ struct SpriteVertex
     float globalOpacity{1.0F};
 };
 
+struct TrailVertexWorkspace
+{
+    std::vector<bafx::core::UnityTrailPoint> points{};
+    bafx::core::UnityTrailMesh mesh{};
+    bafx::core::UnityTrailMeshWorkspace meshWorkspace{};
+    std::vector<SpriteVertex> vertices{};
+};
+
 struct ViewportConstants
 {
     float size[2]{};
@@ -484,19 +492,23 @@ makeRingVertices(
     return vertices;
 }
 
-[[nodiscard]] std::vector<SpriteVertex> makeTrailVertices(
+[[nodiscard]] std::span<const SpriteVertex> makeTrailVertices(
     const std::span<const bafx::fx::TrailPoint> trail,
     const float trailWidthPixels,
     const float opacity,
     const float globalOpacity,
-    const bafx::core::RelativeOklchTheme& theme)
+    const bafx::core::RelativeOklchTheme& theme,
+    TrailVertexWorkspace& workspace)
 {
+    auto& vertices = workspace.vertices;
+    vertices.clear();
     if (trail.size() < 2U || trailWidthPixels <= 0.0F)
     {
         return {};
     }
 
-    std::vector<bafx::core::UnityTrailPoint> points;
+    auto& points = workspace.points;
+    points.clear();
     points.reserve(trail.size());
     for (const bafx::fx::TrailPoint& point : trail)
     {
@@ -505,10 +517,8 @@ makeRingVertices(
             point.positionPixels.y});
     }
 
-    const bafx::core::UnityTrailMesh mesh = bafx::core::makeUnityTrailMesh(
-        points,
-        trailWidthPixels);
-    std::vector<SpriteVertex> vertices;
+    auto& mesh = workspace.mesh;
+    bafx::core::makeUnityTrailMeshInto(points, trailWidthPixels, mesh, workspace.meshWorkspace);
     vertices.reserve(mesh.vertices.size());
     for (const bafx::core::UnityTrailVertex& vertex : mesh.vertices)
     {
@@ -2536,12 +2546,13 @@ struct FxGpuRenderer::Implementation
                                    const float opacity,
                                    const float globalOpacity)
         {
-            const std::vector<SpriteVertex> trailVertices = makeTrailVertices(
+            const auto trailVertices = makeTrailVertices(
                 points,
                 widthPixels,
                 opacity,
                 globalOpacity,
-                theme);
+                theme,
+                trailWorkspace);
             drawVertices(
                 trailVertices,
                 trailTexture.Get(),
@@ -2788,12 +2799,13 @@ struct FxGpuRenderer::Implementation
                                    const float opacity,
                                    const float globalOpacity)
         {
-            const std::vector<SpriteVertex> trailVertices = makeTrailVertices(
+            const auto trailVertices = makeTrailVertices(
                 points,
                 widthPixels,
                 opacity,
                 globalOpacity,
-                theme);
+                theme,
+                trailWorkspace);
             drawVertices(
                 trailVertices,
                 trailTexture.Get(),
@@ -3078,6 +3090,7 @@ struct FxGpuRenderer::Implementation
     ComPtr<ID3D11ShaderResourceView> ringTexture{};
     ComPtr<ID3D11ShaderResourceView> triangleTexture{};
     ComPtr<ID3D11ShaderResourceView> trailTexture{};
+    TrailVertexWorkspace trailWorkspace{};
     std::size_t vertexCapacity{0U};
     std::uint64_t materialDrawCalls{0U};
     bool materialBatchingEnabled{true};
