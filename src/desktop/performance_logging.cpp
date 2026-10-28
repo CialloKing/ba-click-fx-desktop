@@ -7,6 +7,10 @@
 
 #include <array>
 #include <charconv>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <type_traits>
 #include <cstdint>
 #include <iomanip>
 #include <locale>
@@ -458,6 +462,22 @@ std::chrono::nanoseconds appendPerformanceInterval(
         DiagnosticFields fields;
         appendConfigurationFields(fields, config, context.outputSize);
         const std::uint64_t durationUs = microseconds(intervalDuration);
+        const auto capturedAt = context.captureEndedAt == std::chrono::system_clock::time_point{}
+            ? std::chrono::system_clock::now() : context.captureEndedAt;
+        fields.add("Window.Sequence", context.windowSequence);
+        fields.add("Window.CaptureEndUnixMs", static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                capturedAt.time_since_epoch()).count()));
+        fields.add("Window.CaptureBeginUnixMs", static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                capturedAt.time_since_epoch() - intervalDuration).count()));
+        fields.add("Diagnostics.AsyncEnabled", context.asynchronous);
+        fields.add("Diagnostics.Queue.WindowCapacity", 3U);
+        fields.add("Diagnostics.Queue.PendingCapacity", 1U);
+        fields.add("Diagnostics.Queue.DroppedReports", context.droppedReports);
+        fields.add("Diagnostics.Queue.WorkerFailures", context.workerFailures);
+        fields.add("Diagnostics.Queue.DelayUs", microseconds(context.queueDelay));
+        fields.add("Timing.WindowClock", "unix-ms-at-collection-end-duration-from-monotonic-clock");
         const std::uint64_t visibleDrainAttemptedFrames =
             summary.wgcDrainAttemptedFrames
                     >= summary.wgcIdleDrainAttemptedFrames
@@ -988,6 +1008,222 @@ PerformanceLogTiming appendPerformanceWindow(
     }
     timing.total = std::chrono::steady_clock::now() - started;
     return timing;
+}
+
+struct PerformanceReporter::Worker
+{
+    struct Job
+    {
+        bafx::config::Config config{};
+        PerformanceLogContext context{};
+        std::chrono::nanoseconds duration{};
+        bool final{false};
+    };
+    static_assert(std::is_nothrow_move_assignable_v<Job>);
+    static_assert(std::is_nothrow_swappable_v<RuntimePerformanceWindow>);
+
+    explicit Worker(PerformanceReporter& reporter) : owner(reporter)
+    {
+    }
+    ~Worker()
+    {
+        stop();
+    }
+    void stop()
+    {
+        if (!thread.joinable())
+        {
+            return;
+        }
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        changed.notify_all();
+        thread.join();
+    }
+    void run()
+    {
+        for (;;)
+        {
+            {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&]
+                {
+                    return pending || stopping;
+                });
+                if (!pending)
+                {
+                    return;
+                }
+                std::swap(workingWindow, pendingWindow);
+                workingJob = std::move(pendingJob);
+                pending = false;
+            }
+            changed.notify_all();
+            // No lock, renderer, display session, or GPU object crosses this boundary.
+            owner.write(workingWindow, workingJob.config, workingJob.context,
+                workingJob.duration, workingJob.final);
+            workingWindow.reset();
+        }
+    }
+    PerformanceReporter& owner;
+    RuntimePerformanceWindow pendingWindow;
+    RuntimePerformanceWindow workingWindow;
+    Job pendingJob{};
+    Job workingJob{};
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool pending{false};
+    bool stopping{false};
+    std::thread thread;
+};
+
+PerformanceReporter::PerformanceReporter(std::filesystem::path logPath, Writer writer)
+    : logPath_(std::move(logPath)), writer_(std::move(writer))
+{
+    if (!writer_)
+    {
+        writer_ = appendPerformanceWindow;
+    }
+    try
+    {
+        worker_ = std::make_unique<Worker>(*this);
+        worker_->thread = std::thread([this]
+        {
+            worker_->run();
+        });
+    }
+    catch (const std::exception& error)
+    {
+        worker_.reset();
+        const std::array fields{bafx::windows::DiagnosticField{"Reason", error.what()}};
+        bafx::windows::appendDiagnosticEvent(logPath_, "Performance.AsyncFallback", fields,
+            bafx::windows::DiagnosticLevel::Warning);
+    }
+    catch (...)
+    {
+        worker_.reset();
+        const std::array fields{bafx::windows::DiagnosticField{"Reason",
+            "Background report initialization failed; synchronous reporting retained"}};
+        bafx::windows::appendDiagnosticEvent(logPath_, "Performance.AsyncFallback", fields,
+            bafx::windows::DiagnosticLevel::Warning);
+    }
+}
+
+PerformanceReporter::~PerformanceReporter() = default;
+
+void PerformanceReporter::stamp(PerformanceLogContext& context) noexcept
+{
+    context.windowSequence = nextSequence_++;
+    context.captureEndedAt = std::chrono::system_clock::now();
+    context.capturedSteady = std::chrono::steady_clock::now();
+    context.droppedReports = droppedReports_;
+    context.workerFailures = workerFailures_.load(std::memory_order_relaxed);
+    context.asynchronous = worker_ != nullptr;
+}
+
+void PerformanceReporter::write(const RuntimePerformanceWindow& window,
+    const bafx::config::Config& config, PerformanceLogContext context,
+    const std::chrono::nanoseconds duration, const bool final) noexcept
+{
+    context.previousTiming = previousTiming_;
+    context.queueDelay = context.asynchronous
+        ? std::chrono::steady_clock::now() - context.capturedSteady : std::chrono::nanoseconds{};
+    try
+    {
+        previousTiming_ = writer_(logPath_, window, config, context, duration, final);
+    }
+    catch (...)
+    {
+        if (workerFailures_.fetch_add(1U, std::memory_order_relaxed) == 0U)
+        {
+            bafx::windows::appendDiagnosticEvent(logPath_, "Performance.AsyncWriteFailed", {},
+                bafx::windows::DiagnosticLevel::Warning);
+        }
+    }
+}
+
+bool PerformanceReporter::submit(RuntimePerformanceWindow& window,
+    const bafx::config::Config& config, PerformanceLogContext context,
+    const std::chrono::nanoseconds duration) noexcept
+{
+    if (finished_)
+    {
+        return false;
+    }
+    stamp(context);
+    if (!worker_)
+    {
+        write(window, config, context, duration, false);
+        window.reset();
+        return true;
+    }
+    try
+    {
+        Worker::Job job{config, context, duration, false};
+        std::unique_lock lock(worker_->mutex, std::try_to_lock);
+        if (lock.owns_lock() && !worker_->pending)
+        {
+            std::swap(window, worker_->pendingWindow);
+            worker_->pendingJob = std::move(job);
+            worker_->pending = true;
+            lock.unlock();
+            worker_->changed.notify_one();
+            return true;
+        }
+    }
+    catch (...)
+    {
+        // Allocation failure while freezing config is treated like a full queue.
+    }
+    ++droppedReports_;
+    window.reset();
+    return false;
+}
+
+void PerformanceReporter::finish(RuntimePerformanceWindow& window,
+    const bafx::config::Config& config, PerformanceLogContext context,
+    const std::chrono::nanoseconds duration) noexcept
+{
+    if (finished_)
+    {
+        return;
+    }
+    finished_ = true;
+    stamp(context);
+    if (worker_)
+    {
+        try
+        {
+            if (!window.empty())
+            {
+                Worker::Job job{config, context, duration, true};
+                std::unique_lock lock(worker_->mutex);
+                worker_->changed.wait(lock, [&]
+                {
+                    return !worker_->pending;
+                });
+                std::swap(window, worker_->pendingWindow);
+                worker_->pendingJob = std::move(job);
+                worker_->pending = true;
+                lock.unlock();
+                worker_->changed.notify_one();
+            }
+            worker_->stop();
+            return;
+        }
+        catch (...)
+        {
+            // Shutdown can wait. Drain older jobs before a synchronous final report.
+            worker_->stop();
+        }
+    }
+    if (!window.empty())
+    {
+        write(window, config, context, duration, true);
+        window.reset();
+    }
 }
 
 }

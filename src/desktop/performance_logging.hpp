@@ -6,6 +6,9 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <atomic>
 #include <string_view>
 
 namespace bafx::desktop
@@ -29,6 +32,13 @@ struct PerformanceLogContext
         bafx::windows::BackgroundCompositeStatus::Inactive};
     bool paused{false};
     PerformanceLogTiming previousTiming{};
+    std::uint64_t windowSequence{0U};
+    std::chrono::system_clock::time_point captureEndedAt{};
+    std::uint64_t droppedReports{0U};
+    std::uint64_t workerFailures{0U};
+    bool asynchronous{false};
+    std::chrono::steady_clock::time_point capturedSteady{};
+    std::chrono::nanoseconds queueDelay{};
 };
 
 void appendAppliedConfiguration(
@@ -57,5 +67,40 @@ void appendAppliedConfiguration(
     const PerformanceLogContext& context,
     std::chrono::nanoseconds intervalDuration,
     bool finalInterval) noexcept;
+
+// Three bounded windows: caller-owned collection, pending, and worker-owned.
+// Only this periodic reporter runs off-thread; lifecycle diagnostics stay local.
+class PerformanceReporter final
+{
+public:
+    using Writer = std::function<PerformanceLogTiming(const std::filesystem::path&,
+        const RuntimePerformanceWindow&, const bafx::config::Config&,
+        const PerformanceLogContext&, std::chrono::nanoseconds, bool)>;
+    explicit PerformanceReporter(std::filesystem::path logPath, Writer writer = {});
+    ~PerformanceReporter();
+    PerformanceReporter(const PerformanceReporter&) = delete;
+    PerformanceReporter& operator=(const PerformanceReporter&) = delete;
+
+    // A full/contended queue discards this report and reuses its collection capacity.
+    bool submit(RuntimePerformanceWindow& window, const bafx::config::Config& config,
+        PerformanceLogContext context, std::chrono::nanoseconds duration) noexcept;
+    // Rendering has stopped: drain pending reports and preserve the final window.
+    void finish(RuntimePerformanceWindow& window, const bafx::config::Config& config,
+        PerformanceLogContext context, std::chrono::nanoseconds duration) noexcept;
+
+private:
+    struct Worker;
+    void stamp(PerformanceLogContext& context) noexcept;
+    void write(const RuntimePerformanceWindow& window, const bafx::config::Config& config,
+        PerformanceLogContext context, std::chrono::nanoseconds duration, bool final) noexcept;
+    std::filesystem::path logPath_;
+    Writer writer_;
+    PerformanceLogTiming previousTiming_{};
+    std::uint64_t nextSequence_{1U};
+    std::uint64_t droppedReports_{0U};
+    std::atomic<std::uint64_t> workerFailures_{0U};
+    bool finished_{false};
+    std::unique_ptr<Worker> worker_;
+};
 
 }

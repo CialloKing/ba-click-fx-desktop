@@ -9,6 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <future>
+#include <thread>
+#include <vector>
 #include <regex>
 #include <string>
 
@@ -608,4 +611,77 @@ BAFX_TEST(configuration_log_records_the_reason_and_reproduction_context)
     BAFX_CHECK(text.find("Display.HdrEnabled=true\n") != std::string::npos);
     BAFX_CHECK(text.find("Input.SamplingRateHz=240\n") != std::string::npos);
     BAFX_CHECK(text.find("Output.Width=3840\n") != std::string::npos);
+}
+
+BAFX_TEST(performance_reporter_saturation_freezes_jobs_and_flushes_on_exit)
+{
+    using namespace bafx::desktop;
+    using namespace std::chrono_literals;
+    const TemporaryPerformanceLog log;
+    std::promise<void> entered;
+    auto started = entered.get_future();
+    std::promise<void> release;
+    auto resume = release.get_future();
+    struct Observed
+    {
+        std::uint64_t sequence;
+        std::uint64_t dropped;
+        std::uint32_t rings;
+        std::uint64_t sample;
+        bool paused;
+        bool final;
+        std::chrono::system_clock::time_point captured;
+    };
+    std::vector<Observed> observed;
+    PerformanceReporter reporter(log.path(), [&](const std::filesystem::path& path,
+        const RuntimePerformanceWindow& window, const bafx::config::Config& config,
+        const PerformanceLogContext& context, std::chrono::nanoseconds duration, bool final)
+    {
+        if (observed.empty())
+        {
+            entered.set_value();
+            resume.wait();
+        }
+        const auto summary = window.summarize();
+        observed.push_back({context.windowSequence, context.droppedReports, config.effects.ringsCount,
+            summary.cpuStages[static_cast<std::size_t>(CpuStage::LoopWork)].maximum,
+            context.paused, final, context.captureEndedAt});
+        return appendPerformanceWindow(path, window, config, context, duration, final);
+    });
+    RuntimePerformanceWindow window;
+    bafx::config::Config config;
+    PerformanceLogContext context;
+    bool accepted = false;
+    // Startup contention is allowed to drop a report; the worker must never delay the caller.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!accepted && std::chrono::steady_clock::now() < deadline)
+    {
+        window.addCpuStage(CpuStage::LoopWork, 100us);
+        accepted = reporter.submit(window, config, context, 10s);
+        std::this_thread::yield();
+    }
+    const auto ready = started.wait_for(5s);
+    config.effects.ringsCount = 32U;
+    window.addCpuStage(CpuStage::LoopWork, 200us);
+    const bool queued = reporter.submit(window, config, context, 10s);
+    window.addCpuStage(CpuStage::LoopWork, 300us);
+    const bool saturated = !reporter.submit(window, config, context, 10s);
+    config.effects.ringsCount = 4U;
+    context.paused = true;
+    window.addCpuStage(CpuStage::LoopWork, 400us);
+    release.set_value();
+    reporter.finish(window, config, context, 1s);
+    BAFX_CHECK(accepted && ready == std::future_status::ready && queued && saturated);
+    BAFX_CHECK(observed.size() == 3U);
+    BAFX_CHECK(observed[0].rings == 2U && observed[0].sample == 100U);
+    BAFX_CHECK(observed[1].rings == 32U && observed[1].sample == 200U && !observed[1].paused);
+    BAFX_CHECK(observed[2].rings == 4U && observed[2].sample == 400U && observed[2].paused);
+    BAFX_CHECK(observed[2].final && !observed[1].final);
+    BAFX_CHECK(observed[2].sequence == observed[1].sequence + 2U);
+    BAFX_CHECK(observed[2].dropped >= 1U);
+    BAFX_CHECK(observed[0].captured <= observed[1].captured);
+    BAFX_CHECK(window.empty());
+    const auto text = log.read();
+    BAFX_CHECK(text.find("Diagnostics.AsyncEnabled=true") != std::string::npos);
+    BAFX_CHECK(text.find("Window.CaptureEndUnixMs=") != std::string::npos);
 }

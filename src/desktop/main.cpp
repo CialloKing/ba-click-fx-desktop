@@ -1919,7 +1919,7 @@ int runApplication(
     bafx::fx::SimulationTime lastFramePacingDeviceProbeAt = applicationStartedAt;
     bafx::fx::SimulationTime performanceWindowStartedAt = applicationStartedAt;
     bafx::desktop::RuntimePerformanceWindow performanceWindow;
-    bafx::desktop::PerformanceLogTiming previousPerformanceLogTiming{};
+    bafx::desktop::PerformanceReporter performanceReporter(logPath);
     bafx::desktop::WgcCallbackDeltaTracker wgcCallbackDeltaTracker;
     bafx::desktop::CaptureExclusionHealthPoller
         captureExclusionHealthPoller;
@@ -5366,19 +5366,10 @@ int runApplication(
             >= performanceReportInterval)
         {
             bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::DiagnosticService);
-            previousPerformanceLogTiming =
-                bafx::desktop::appendPerformanceWindow(
-                    logPath,
-                    performanceWindow,
-                    config,
-                    bafx::desktop::PerformanceLogContext{
-                        appliedOutputSize,
-                        renderer.backgroundCompositeStatus(),
-                        effectsPaused,
-                        previousPerformanceLogTiming},
-                    performanceNow - performanceWindowStartedAt,
-                    false);
-            performanceWindow.reset();
+            performanceReporter.submit(performanceWindow, config,
+                bafx::desktop::PerformanceLogContext{
+                    appliedOutputSize, renderer.backgroundCompositeStatus(), effectsPaused},
+                performanceNow - performanceWindowStartedAt);
             performanceWindowStartedAt = clock.now();
         }
 
@@ -5543,20 +5534,10 @@ int runApplication(
         finishBackgroundCaptureTransaction("shutdown-pending-cancel");
     }
     const bafx::fx::SimulationTime finalPerformanceTime = clock.now();
-    if (!performanceWindow.empty())
-    {
-        static_cast<void>(bafx::desktop::appendPerformanceWindow(
-            logPath,
-            performanceWindow,
-            config,
-            bafx::desktop::PerformanceLogContext{
-                appliedOutputSize,
-                renderer.backgroundCompositeStatus(),
-                control.snapshot().paused,
-                previousPerformanceLogTiming},
-            finalPerformanceTime - performanceWindowStartedAt,
-            true));
-    }
+    performanceReporter.finish(performanceWindow, config,
+        bafx::desktop::PerformanceLogContext{
+            appliedOutputSize, renderer.backgroundCompositeStatus(), control.snapshot().paused},
+        finalPerformanceTime - performanceWindowStartedAt);
     if (backgroundCompositeFrames > 0U)
     {
         std::string summary = "WGC final composite summary; composite-frames=";
