@@ -177,6 +177,8 @@ struct FxGpuRendererFeaturePolicy final
     // Keep the full-screen fallback independently selectable so unsupported
     // or unstable Context1 environments never become a renderer prerequisite.
     bool allowActiveFxRoiClearView{true};
+    // Validation can compare the same geometry against individual material draws.
+    bool materialBatchingEnabled{true};
     // Tests may override the driver capability without replacing the real
     // Context1 interface. Production leaves this unset and probes the device.
     std::optional<bool> activeFxRoiClearViewCapabilityOverride{};

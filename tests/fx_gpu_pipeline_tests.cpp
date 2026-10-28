@@ -1231,6 +1231,50 @@ BAFX_TEST(warp_pipeline_separates_direct_emission_and_multilevel_bloom_seed)
     BAFX_CHECK(maximumRgbOutsideSprite(bloomPixels) > 1.0e-3F);
 }
 
+BAFX_TEST(warp_material_batches_preserve_order_pixels_and_capacity_boundaries)
+{
+    ComApartment apartment;
+    const auto graphics = createWarpDevice();
+    const auto target = createRenderTarget(graphics.device.Get());
+    const auto mapping = compositionOutputPolicyFor(CompositionOutputPreference::PreferLinearScRgb).mapping;
+    FxGpuRenderer reference(graphics.device.Get(), graphics.context.Get(), testSize, {}, mapping,
+        FxGpuRendererFeaturePolicy{.materialBatchingEnabled = false});
+    FxGpuRenderer batched(graphics.device.Get(), graphics.context.Get(), testSize);
+    for (const auto profile : {FxOverlayProfile::FxOnlyFallback, FxOverlayProfile::Core})
+    {
+        reference.setOverlayProfile(profile);
+        batched.setOverlayProfile(profile);
+        for (const std::size_t count : {681U, 682U, 683U})
+        {
+            auto frame = makeTriangleSnapshot();
+            frame.sprites.resize(count, frame.sprites.front());
+            for (std::size_t i = 0U; i < count; ++i)
+            {
+                // Overlapping colored primitives expose accidental reordering.
+                frame.sprites[i].color = {0.2F, static_cast<float>(i % 7U) / 7.0F, 0.3F, 0.01F};
+                frame.sprites[i].rotationRadians = static_cast<float>(i) * 0.1F;
+            }
+            const auto oldStats = reference.render(frame, target.view.Get());
+            const auto newStats = batched.render(frame, target.view.Get());
+            BAFX_CHECK(oldStats.materialDrawCalls == count);
+            BAFX_CHECK(newStats.materialDrawCalls == (count + 681U) / 682U);
+            const auto expected = reference.renderAndCapture(frame, target.view.Get());
+            const auto actual = batched.renderAndCapture(frame, target.view.Get());
+            checkRgba16BitExactAndFinite(expected.finalOverlay, actual.finalOverlay);
+
+            // State transitions and the trail insertion barrier must flush in place.
+            frame.sprites.insert(frame.sprites.begin(), makeDiskSnapshot(true).sprites.front());
+            frame.sprites.insert(frame.sprites.begin() + 2U, makeDissolveRingSnapshot().sprites.front());
+            frame.trailStrokes = makeTwoTrailSnapshot().trailStrokes;
+            const auto mixedExpected = reference.renderAndCapture(frame, target.view.Get());
+            const auto mixedActual = batched.renderAndCapture(frame, target.view.Get());
+            checkRgba16BitExactAndFinite(mixedExpected.finalOverlay, mixedActual.finalOverlay);
+            // A following empty frame must not submit any retained batch.
+            BAFX_CHECK(batched.render({}, target.view.Get()).materialDrawCalls == 0U);
+        }
+    }
+}
+
 BAFX_TEST(warp_theme_color_changes_every_native_effect_layer)
 {
     ComApartment apartment;

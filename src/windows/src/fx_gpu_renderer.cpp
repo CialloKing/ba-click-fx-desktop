@@ -41,7 +41,8 @@ constexpr float trailArtisticIntensity = 23.968628F;
 constexpr std::int32_t trailRenderQueue = 4499;
 constexpr float trailCoverageFadeStart = 0.248532F;
 constexpr float trailCoverageFadeEnd = 0.97941558F;
-constexpr std::size_t initialVertexCapacity = bafx::core::unityRingIndexCount;
+constexpr std::size_t materialBatchVertexCapacity = 4092U;
+constexpr std::size_t initialVertexCapacity = materialBatchVertexCapacity;
 constexpr float minimumBloomDiffusion = 0.0F;
 constexpr float maximumBloomDiffusion = 10.0F;
 constexpr float maximumBloomIntensity = 10.0F;
@@ -650,6 +651,7 @@ struct FxGpuRenderer::Implementation
         , size(initialSize)
         , bloomSettings(initialBloomSettings)
         , outputMapping(initialOutputMapping)
+        , materialBatchingEnabled(featurePolicy.materialBatchingEnabled)
     {
         if (!hasValidBloomSettings(bloomSettings))
         {
@@ -2297,30 +2299,70 @@ struct FxGpuRenderer::Implementation
         {
             return;
         }
-        if (vertices.size() > vertexCapacity)
-        {
-            const std::size_t expanded = std::max(vertices.size(), vertexCapacity * 2U);
-            createVertexBuffer(expanded);
-            const UINT stride = sizeof(SpriteVertex);
-            const UINT offset = 0;
-            ID3D11Buffer* vertex = vertexBuffer.Get();
-            context->IASetVertexBuffers(0, 1, &vertex, &stride, &offset);
-        }
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        throwIfFailed(
-            context->Map(vertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
-            "ID3D11DeviceContext::Map(FX vertices)");
-        std::memcpy(mapped.pData, vertices.data(), vertices.size_bytes());
-        context->Unmap(vertexBuffer.Get(), 0);
-
+        // Split only at triangle boundaries; primitive and blend order stay intact.
         constexpr std::array<float, 4> blendFactor{0.0F, 0.0F, 0.0F, 0.0F};
         context->OMSetBlendState(blendState, blendFactor.data(), 0xFFFFFFFFU);
         context->PSSetShader(pixelShader, nullptr, 0);
         context->PSSetShaderResources(0, 1, &texture);
         context->PSSetSamplers(0, 1, &materialSampler);
-        context->Draw(static_cast<UINT>(vertices.size()), 0);
-        ++materialDrawCalls;
+        for (std::size_t offset = 0U; offset < vertices.size(); offset += materialBatchVertexCapacity)
+        {
+            const auto chunk = vertices.subspan(offset,
+                std::min(materialBatchVertexCapacity, vertices.size() - offset));
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            throwIfFailed(context->Map(vertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
+                "ID3D11DeviceContext::Map(FX vertices)");
+            std::memcpy(mapped.pData, chunk.data(), chunk.size_bytes());
+            context->Unmap(vertexBuffer.Get(), 0);
+            context->Draw(static_cast<UINT>(chunk.size()), 0);
+            ++materialDrawCalls;
+        }
+    }
+
+    void flushMaterialBatch()
+    {
+        if (materialBatchSize == 0U)
+        {
+            return;
+        }
+        // Clear the pending count before submission so a failed Map cannot
+        // leak old geometry into the next recovered frame.
+        const auto count = std::exchange(materialBatchSize, 0U);
+        drawVertices(std::span(materialBatch).first(count), batchTexture,
+            batchSampler, batchShader, batchBlend);
+    }
+
+    void queueVertices(const std::span<const SpriteVertex> vertices,
+        ID3D11ShaderResourceView* texture, ID3D11SamplerState* sampler,
+        ID3D11PixelShader* shader, ID3D11BlendState* blend)
+    {
+        if (!materialBatchingEnabled)
+        {
+            drawVertices(vertices, texture, sampler, shader, blend);
+            return;
+        }
+        if (batchTexture != texture || batchSampler != sampler
+            || batchShader != shader || batchBlend != blend)
+        {
+            flushMaterialBatch();
+            batchTexture = texture;
+            batchSampler = sampler;
+            batchShader = shader;
+            batchBlend = blend;
+        }
+        std::size_t offset = 0U;
+        while (offset < vertices.size())
+        {
+            const auto count = std::min(vertices.size() - offset,
+                materialBatchVertexCapacity - materialBatchSize);
+            std::copy_n(vertices.data() + offset, count, materialBatch.data() + materialBatchSize);
+            materialBatchSize += count;
+            offset += count;
+            if (materialBatchSize == materialBatchVertexCapacity)
+            {
+                flushMaterialBatch();
+            }
+        }
     }
 
     void drawSprite(
@@ -2335,7 +2377,7 @@ struct FxGpuRenderer::Implementation
                 sprite,
                 globalOpacity,
                 theme);
-            drawVertices(
+            queueVertices(
                 vertices,
                 circleTexture.Get(),
                 repeatSampler.Get(),
@@ -2347,7 +2389,7 @@ struct FxGpuRenderer::Implementation
         case bafx::fx::SpriteKind::DissolveRing:
         {
             const auto vertices = makeRingVertices(sprite, globalOpacity, theme);
-            drawVertices(
+            queueVertices(
                 vertices,
                 ringTexture.Get(),
                 clampSampler.Get(),
@@ -2362,7 +2404,7 @@ struct FxGpuRenderer::Implementation
                 sprite,
                 globalOpacity,
                 theme);
-            drawVertices(
+            queueVertices(
                 vertices,
                 triangleTexture.Get(),
                 clampSampler.Get(),
@@ -2386,6 +2428,7 @@ struct FxGpuRenderer::Implementation
     {
         FxRenderCpuDiagnostics diagnostics{};
         materialDrawCalls = 0U;
+        materialBatchSize = 0U;
         ++renderFrameSerial;
         const auto totalStartedAt = std::chrono::steady_clock::now();
         if (overlayProfile == FxOverlayProfile::Core)
@@ -2486,6 +2529,7 @@ struct FxGpuRenderer::Implementation
             drawSprite(snapshot.sprites[index], snapshot.globalOpacity);
             ++index;
         }
+        flushMaterialBatch();
         const auto drawTrail = [this](
                                    const std::span<const bafx::fx::TrailPoint> points,
                                    const float widthPixels,
@@ -2530,6 +2574,7 @@ struct FxGpuRenderer::Implementation
             ++index;
         }
 
+        flushMaterialBatch();
         diagnostics.materialDrawCalls = materialDrawCalls;
         diagnostics.materialsSubmit =
             std::chrono::steady_clock::now() - totalStartedAt;
@@ -2668,6 +2713,7 @@ struct FxGpuRenderer::Implementation
     {
         FxRenderCpuDiagnostics diagnostics{};
         materialDrawCalls = 0U;
+        materialBatchSize = 0U;
         const auto startedAt = std::chrono::steady_clock::now();
         constexpr std::array<float, 4> transparent{0.0F, 0.0F, 0.0F, 0.0F};
         if (!hasVisualContent(snapshot))
@@ -2735,6 +2781,7 @@ struct FxGpuRenderer::Implementation
             drawSprite(snapshot.sprites[index], snapshot.globalOpacity);
             ++index;
         }
+        flushMaterialBatch();
         const auto drawTrail = [this](
                                    const std::span<const bafx::fx::TrailPoint> points,
                                    const float widthPixels,
@@ -2778,6 +2825,7 @@ struct FxGpuRenderer::Implementation
             drawSprite(snapshot.sprites[index], snapshot.globalOpacity);
             ++index;
         }
+        flushMaterialBatch();
         context->OMSetRenderTargets(0, nullptr, nullptr);
         diagnostics.materialDrawCalls = materialDrawCalls;
         diagnostics.materialsSubmit = std::chrono::steady_clock::now()
@@ -3032,6 +3080,13 @@ struct FxGpuRenderer::Implementation
     ComPtr<ID3D11ShaderResourceView> trailTexture{};
     std::size_t vertexCapacity{0U};
     std::uint64_t materialDrawCalls{0U};
+    bool materialBatchingEnabled{true};
+    std::array<SpriteVertex, materialBatchVertexCapacity> materialBatch{};
+    std::size_t materialBatchSize{0U};
+    ID3D11ShaderResourceView* batchTexture{nullptr};
+    ID3D11SamplerState* batchSampler{nullptr};
+    ID3D11PixelShader* batchShader{nullptr};
+    ID3D11BlendState* batchBlend{nullptr};
     FxOverlayProfile overlayProfile{FxOverlayProfile::FxOnlyFallback};
     bafx::core::RelativeOklchTheme theme{};
 };
