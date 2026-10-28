@@ -1145,6 +1145,19 @@ struct WgcBackgroundSensor::Implementation
         ID3D11DeviceContext* context)
     {
         WgcBackgroundDrainDiagnostics diagnostics{};
+        const auto acquireFrame = [&]()
+        {
+            const auto started = std::chrono::steady_clock::now();
+            auto frame = tryGetNextFrame();
+            diagnostics.acquireCpu += std::chrono::steady_clock::now() - started;
+            return frame;
+        };
+        const auto closeFrame = [&](Direct3D11CaptureFrame& frame)
+        {
+            const auto started = std::chrono::steady_clock::now();
+            closeOwnedFrame(frame);
+            diagnostics.closeCpu += std::chrono::steady_clock::now() - started;
+        };
         diagnostics.epoch = options.epoch;
         diagnostics.frameArrivedCallbacksTotal = notification->generation();
         diagnostics.acceptedGeneration = sampleGeneration;
@@ -1172,7 +1185,7 @@ struct WgcBackgroundSensor::Implementation
         const std::uint64_t observedGeneration =
             notification->generation();
         diagnostics.frameArrivedCallbacksTotal = observedGeneration;
-        Direct3D11CaptureFrame latest = tryGetNextFrame();
+        Direct3D11CaptureFrame latest = acquireFrame();
         if (!latest)
         {
             notification->resetAfterDrain(observedGeneration, false);
@@ -1185,12 +1198,12 @@ struct WgcBackgroundSensor::Implementation
             std::uint32_t consumedFrameCount = 1U;
             while (consumedFrameCount < maximumFramesPerDrain)
             {
-                Direct3D11CaptureFrame next = tryGetNextFrame();
+                Direct3D11CaptureFrame next = acquireFrame();
                 if (!next)
                 {
                     break;
                 }
-                closeOwnedFrame(latest);
+                closeFrame(latest);
                 latest = std::move(next);
                 ++consumedFrameCount;
                 ++diagnostics.framesAcquired;
@@ -1240,7 +1253,7 @@ struct WgcBackgroundSensor::Implementation
                 {
                     ++diagnostics.configurationIterationRejectedFrames;
                     publishSessionWindowExclusionState();
-                    closeOwnedFrame(latest);
+                    closeFrame(latest);
                     notification->resetAfterDrain(
                         observedGeneration,
                         queuedFramesMayRemain);
@@ -1255,7 +1268,7 @@ struct WgcBackgroundSensor::Implementation
             if (checkedContentSize.width != poolSize.width
                 || checkedContentSize.height != poolSize.height)
             {
-                closeOwnedFrame(latest);
+                closeFrame(latest);
                 latestBackground.reset();
                 lastAcceptedTimestamp.reset();
                 pendingFramePoolSize = checkedContentSize;
@@ -1274,7 +1287,7 @@ struct WgcBackgroundSensor::Implementation
                 // A regressed driver timestamp must not make an older desktop
                 // image look fresh again. Keep the previous sample so it can
                 // age out through the normal fallback policy.
-                closeOwnedFrame(latest);
+                closeFrame(latest);
                 diagnostics.timestampRejectedFrames = 1U;
                 notification->resetAfterDrain(
                     observedGeneration,
@@ -1312,7 +1325,7 @@ struct WgcBackgroundSensor::Implementation
                 std::chrono::steady_clock::now() - copyStartedAt;
             diagnostics.ownedCopySubmitted = true;
 
-            closeOwnedFrame(latest);
+            closeFrame(latest);
             lastAcceptedTimestamp = timestamp;
             sampleGeneration = nextGeneration(sampleGeneration);
             latestBackground = WgcBackgroundSample{
@@ -1334,7 +1347,7 @@ struct WgcBackgroundSensor::Implementation
         }
         catch (...)
         {
-            closeOwnedFrame(latest);
+            closeFrame(latest);
             throw;
         }
     }

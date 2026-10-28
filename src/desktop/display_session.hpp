@@ -3,6 +3,7 @@
 #include "display_capture_size_tracker.hpp"
 #include "display_target.hpp"
 #include "host_recovery_state.hpp"
+#include "performance_window.hpp"
 
 #include "bafx/config/config.hpp"
 #include "bafx/core/background_freshness.hpp"
@@ -307,6 +308,8 @@ public:
     [[nodiscard]] bafx::windows::ActiveFxRoiRuntimeSummary
         activeFxRoiRuntimeSummary(
             bafx::core::MonotonicTime observedAt) const;
+    void recordPresentationTiming(RuntimePerformanceWindow& window, bool continuous) noexcept;
+    void resetPresentationTiming() noexcept;
     void resetFramePacing() noexcept;
     void markRenderFaulted() noexcept;
     void markOutputContractFaulted() noexcept;
@@ -343,6 +346,7 @@ private:
     bafx::windows::DisplayColorMonitor colorMonitor_{};
     bafx::core::MonotonicTime minimumFramePeriod_{};
     std::optional<bafx::core::MonotonicTime> nextFramePacingDeadline_{};
+    PresentationIntervalTracker presentationIntervals_{};
     bool lastPresentedDrawableContent_{false};
     std::uint64_t presentedFrameCount_{0U};
     bafx::core::MonotonicTime lastPresentedAt_{};

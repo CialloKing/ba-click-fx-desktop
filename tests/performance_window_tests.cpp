@@ -4,6 +4,32 @@
 
 #include <cstdint>
 
+BAFX_TEST(presentation_intervals_exclude_idle_pause_recovery_and_clock_reset)
+{
+    using namespace std::chrono_literals;
+    bafx::desktop::PresentationIntervalTracker tracker;
+    BAFX_CHECK(!tracker.observe(1ms, true).has_value());
+    BAFX_CHECK(tracker.observe(7ms, true) == 6000U);
+    BAFX_CHECK(!tracker.observe(9ms, false).has_value());
+    BAFX_CHECK(!tracker.observe(2s, true).has_value());
+    tracker.reset();
+    BAFX_CHECK(!tracker.observe(3s, true).has_value());
+    BAFX_CHECK(!tracker.observe(2s, true).has_value());
+    BAFX_CHECK(tracker.observe(2006ms, true) == 6000U);
+
+    bafx::desktop::RuntimePerformanceWindow window;
+    window.addPresentationInterval(1U, 6000U);
+    window.addPresentationInterval(2U, 16000U);
+    window.addCpuStage(bafx::desktop::CpuStage::Snapshot, 42us);
+    const auto summary = window.summarize();
+    BAFX_CHECK(summary.displayIntervals.size() == 2U);
+    BAFX_CHECK(summary.displayIntervals[0].intervalMicroseconds.p99 == 6000U);
+    BAFX_CHECK(summary.displayIntervals[1].intervalMicroseconds.p99 == 16000U);
+    BAFX_CHECK(summary.cpuStages[static_cast<std::size_t>(bafx::desktop::CpuStage::Snapshot)].maximum == 42U);
+    window.reset();
+    BAFX_CHECK(window.summarize().displayIntervals.empty());
+}
+
 BAFX_TEST(performance_metric_reports_exact_nearest_rank_percentiles)
 {
     bafx::desktop::BoundedMetric metric;

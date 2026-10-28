@@ -226,6 +226,7 @@ struct CompositionFrameDiagnostics
         BackgroundCompositeStatus::Inactive};
     std::uint64_t backgroundSnapshotEpoch{0U};
     std::uint64_t backgroundSnapshotGeneration{0U};
+    std::chrono::nanoseconds roiPrepareCpu{};
     std::chrono::nanoseconds frameTotalCpu{};
     std::chrono::nanoseconds wgcDrainInclusiveCpu{};
     std::chrono::nanoseconds backgroundSnapshotSubmitCpu{};

@@ -84,6 +84,10 @@ void WgcCallbackDeltaTracker::reset() noexcept
     active_ = false;
 }
 
+BoundedMetric::BoundedMetric() : BoundedMetric(4096U)
+{
+}
+
 BoundedMetric::BoundedMetric(const std::size_t capacity)
     : capacity_(capacity)
 {
@@ -243,6 +247,46 @@ GpuFxPathPerformanceSummary GpuFxPathPerformanceWindow::summarize() const
         finalCompositeMicroseconds_.summarize()};
 }
 
+std::optional<std::uint64_t> PresentationIntervalTracker::observe(
+    const std::chrono::nanoseconds now, const bool continuous) noexcept
+{
+    if (!continuous)
+    {
+        reset();
+        return std::nullopt;
+    }
+    const auto previous = previous_;
+    previous_ = now;
+    if (!previous.has_value() || now <= *previous)
+    {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(now - *previous).count());
+}
+
+void RuntimePerformanceWindow::addCpuStage(
+    const CpuStage stage, const std::chrono::nanoseconds duration) noexcept
+{
+    cpuStages_[static_cast<std::size_t>(stage)].add(static_cast<std::uint64_t>(
+        std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(duration).count())));
+}
+
+void RuntimePerformanceWindow::addPresentationInterval(
+    const std::uint64_t instanceId, const std::uint64_t microseconds) noexcept
+{
+    for (auto& display : displayIntervals_)
+    {
+        if (display.instanceId == 0U || display.instanceId == instanceId)
+        {
+            display.instanceId = instanceId;
+            display.metric.add(microseconds);
+            return;
+        }
+    }
+    ++droppedDisplayIntervalSamples_;
+}
+
 void RuntimePerformanceWindow::addInput(
     const InputPerformanceSample& sample) noexcept
 {
@@ -279,6 +323,8 @@ void RuntimePerformanceWindow::addFrame(
         worstFrame_ = WorstFrameSnapshot{true, context, sample};
     }
     ++frameCount_;
+    materialDrawCalls_ += sample.materialDrawCalls;
+    addCpuStage(CpuStage::RoiPrepare, std::chrono::microseconds(sample.roiPrepareCpuMicroseconds));
     roiLastVisualBoundsStatus_ = sample.roiVisualBoundsStatus;
     roiLastPlanStatus_ = sample.roiPlanStatus;
     switch (sample.roiVisualBoundsStatus)
@@ -468,6 +514,8 @@ void RuntimePerformanceWindow::addWgc(
     if (sample.wgcDrainAttempted)
     {
         wgcDrainCpuMicroseconds_.add(sample.wgcDrainCpuMicroseconds);
+        addCpuStage(CpuStage::WgcAcquire, std::chrono::microseconds(sample.wgcAcquireCpuMicroseconds));
+        addCpuStage(CpuStage::WgcClose, std::chrono::microseconds(sample.wgcCloseCpuMicroseconds));
     }
     if (sample.wgcOwnedCopySubmitted)
     {
@@ -552,6 +600,17 @@ void RuntimePerformanceWindow::addMessageToPresentReturn(
 
 void RuntimePerformanceWindow::reset() noexcept
 {
+    for (auto& metric : cpuStages_)
+    {
+        metric.reset();
+    }
+    for (auto& display : displayIntervals_)
+    {
+        display.instanceId = 0U;
+        display.metric.reset();
+    }
+    droppedDisplayIntervalSamples_ = 0U;
+    materialDrawCalls_ = 0U;
     worstFrame_ = {};
     frameCount_ = 0U;
     wgcActiveFrames_ = 0U;
@@ -665,6 +724,19 @@ void RuntimePerformanceWindow::reset() noexcept
 RuntimePerformanceSummary RuntimePerformanceWindow::summarize() const
 {
     RuntimePerformanceSummary summary{};
+    for (std::size_t i = 0; i < cpuStages_.size(); ++i)
+    {
+        summary.cpuStages[i] = cpuStages_[i].summarize();
+    }
+    for (const auto& display : displayIntervals_)
+    {
+        if (display.instanceId != 0U)
+        {
+            summary.displayIntervals.push_back({display.instanceId, display.metric.summarize()});
+        }
+    }
+    summary.droppedDisplayIntervalSamples = droppedDisplayIntervalSamples_;
+    summary.materialDrawCalls = materialDrawCalls_;
     summary.worstFrame = worstFrame_;
     summary.frameCount = frameCount_;
     summary.wgcActiveFrames = wgcActiveFrames_;
@@ -810,7 +882,8 @@ bool RuntimePerformanceWindow::empty() const noexcept
         && framePacingMessageWakes_ == 0U
         && framePacingTimeouts_ == 0U
         && framePacingFailures_ == 0U
-        && framePacingWaitMicroseconds_.empty();
+        && framePacingWaitMicroseconds_.empty()
+        && cpuStages_[static_cast<std::size_t>(CpuStage::LoopWork)].empty();
 }
 
 }

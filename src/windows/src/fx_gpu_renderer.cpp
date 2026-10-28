@@ -2320,6 +2320,7 @@ struct FxGpuRenderer::Implementation
         context->PSSetShaderResources(0, 1, &texture);
         context->PSSetSamplers(0, 1, &materialSampler);
         context->Draw(static_cast<UINT>(vertices.size()), 0);
+        ++materialDrawCalls;
     }
 
     void drawSprite(
@@ -2384,6 +2385,7 @@ struct FxGpuRenderer::Implementation
         const bool allowPartialFinalOutput = false)
     {
         FxRenderCpuDiagnostics diagnostics{};
+        materialDrawCalls = 0U;
         ++renderFrameSerial;
         const auto totalStartedAt = std::chrono::steady_clock::now();
         if (overlayProfile == FxOverlayProfile::Core)
@@ -2528,6 +2530,7 @@ struct FxGpuRenderer::Implementation
             ++index;
         }
 
+        diagnostics.materialDrawCalls = materialDrawCalls;
         diagnostics.materialsSubmit =
             std::chrono::steady_clock::now() - totalStartedAt;
         if (gpuTimestampProfiler != nullptr)
@@ -2664,6 +2667,7 @@ struct FxGpuRenderer::Implementation
         ID3D11RenderTargetView* const recordingDestination)
     {
         FxRenderCpuDiagnostics diagnostics{};
+        materialDrawCalls = 0U;
         const auto startedAt = std::chrono::steady_clock::now();
         constexpr std::array<float, 4> transparent{0.0F, 0.0F, 0.0F, 0.0F};
         if (!hasVisualContent(snapshot))
@@ -2775,6 +2779,7 @@ struct FxGpuRenderer::Implementation
             ++index;
         }
         context->OMSetRenderTargets(0, nullptr, nullptr);
+        diagnostics.materialDrawCalls = materialDrawCalls;
         diagnostics.materialsSubmit = std::chrono::steady_clock::now()
             - startedAt;
         if (gpuTimestampProfiler != nullptr)
@@ -3026,6 +3031,7 @@ struct FxGpuRenderer::Implementation
     ComPtr<ID3D11ShaderResourceView> triangleTexture{};
     ComPtr<ID3D11ShaderResourceView> trailTexture{};
     std::size_t vertexCapacity{0U};
+    std::uint64_t materialDrawCalls{0U};
     FxOverlayProfile overlayProfile{FxOverlayProfile::FxOnlyFallback};
     bafx::core::RelativeOklchTheme theme{};
 };

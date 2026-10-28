@@ -151,6 +151,7 @@ struct FxActiveRoiPassDiagnostics
 
 struct FxRenderCpuDiagnostics
 {
+    std::uint64_t materialDrawCalls{0U};
     std::chrono::nanoseconds totalSubmit{};
     std::chrono::nanoseconds materialsSubmit{};
     std::chrono::nanoseconds bloomAndCompositeSubmit{};

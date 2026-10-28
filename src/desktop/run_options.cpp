@@ -90,6 +90,12 @@ namespace bafx::desktop
             options.demoClick = true;
             options.demoScenario = *scenario;
         }
+        else if (argument == L"--demo-continuous-trail")
+        {
+            options.continuousTrailDemo = true;
+            options.demoClick = true;
+            options.disableRawInput = true;
+        }
         else if (argument == L"--disable-raw-input")
         {
             // Deterministic renderer baselines provide their own harmless
@@ -145,6 +151,10 @@ namespace bafx::desktop
                 options.quitAfterMilliseconds = static_cast<std::uint32_t>(parsed);
             }
         }
+    }
+    if (options.continuousTrailDemo && options.demoAgeMilliseconds.has_value())
+    {
+        throw std::invalid_argument("continuous trail requires advancing simulation time");
     }
     const std::uint32_t scenarioDurationMilliseconds =
         static_cast<std::uint32_t>(

@@ -94,6 +94,7 @@ SecondaryRenderSummary renderSecondarySessions(
     const bafx::core::MonotonicTime wallTime,
     const bool commitSimulationFrame,
     const bool requireCurrentBackground,
-    const std::filesystem::path& logPath);
+    const std::filesystem::path& logPath,
+    RuntimePerformanceWindow* performanceWindow = nullptr);
 
 }

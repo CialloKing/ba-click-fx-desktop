@@ -1323,6 +1323,7 @@ CompositionFrameDiagnostics CompositionRenderer::renderFrame(
 {
     CompositionFrameDiagnostics diagnostics{};
     diagnostics.frameId = ++frameId_;
+    const auto roiStartedAt = std::chrono::steady_clock::now();
     std::optional<bafx::core::RectI> pendingVisualBounds =
         previousVisualBounds_;
     const std::optional<bafx::core::UnityBloomPassRoiPlan> roiPassPlan =
@@ -1339,6 +1340,7 @@ CompositionFrameDiagnostics CompositionRenderer::renderFrame(
         overlayProfile_,
         roiPassPlan,
         activeFxRoiEnabled_);
+    diagnostics.roiPrepareCpu = std::chrono::steady_clock::now() - roiStartedAt;
     GpuTimestampFrameScope gpuTimestampFrame(
         *gpuTimestampProfiler_,
         diagnostics.frameId,

@@ -2325,20 +2325,39 @@ DisplaySession::activeFxRoiRuntimeSummary(
         observedAt);
 }
 
+void DisplaySession::recordPresentationTiming(
+    RuntimePerformanceWindow& window, const bool continuous) noexcept
+{
+    const auto interval = presentationIntervals_.observe(
+        std::chrono::steady_clock::now().time_since_epoch(), continuous);
+    if (interval.has_value())
+    {
+        window.addPresentationInterval(diagnosticInstanceId_, *interval);
+    }
+}
+
+void DisplaySession::resetPresentationTiming() noexcept
+{
+    presentationIntervals_.reset();
+}
+
 void DisplaySession::resetFramePacing() noexcept
 {
+    resetPresentationTiming();
     nextFramePacingDeadline_.reset();
 }
 
 void DisplaySession::markRenderFaulted() noexcept
 {
     window_.hide();
+    resetPresentationTiming();
     renderFaulted_ = true;
 }
 
 void DisplaySession::markOutputContractFaulted() noexcept
 {
     window_.hide();
+    resetPresentationTiming();
     outputContractFaulted_ = true;
 }
 

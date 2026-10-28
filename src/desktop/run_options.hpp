@@ -21,6 +21,7 @@ struct RunOptions
     bool framePacingStallProbe{false};
     bool demoClick{false};
     bool disableRawInput{false};
+    bool continuousTrailDemo{false};
     bool spout2{false};
     std::uint32_t demoDelayMilliseconds{0U};
     bafx::desktop::DemoScenario demoScenario{

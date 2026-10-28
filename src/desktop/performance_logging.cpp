@@ -742,6 +742,20 @@ std::chrono::nanoseconds appendPerformanceInterval(
             "GPU.CancelledSlotsReclaimed",
             summary.gpuCancelledSlotsReclaimed);
         fields.add("GPU.DisjointSamples", summary.gpuDisjointSamples);
+        for (std::size_t i = 0; i < cpuStageNames.size(); ++i)
+        {
+            appendMetric(fields, "Cpu." + std::string(cpuStageNames[i]), summary.cpuStages[i], "us");
+        }
+        for (const auto& display : summary.displayIntervals)
+        {
+            appendMetric(fields, "DisplayInstance[" + std::to_string(display.instanceId)
+                + "].PresentInterval", display.intervalMicroseconds, "us");
+        }
+        fields.add("Display.PresentIntervalDroppedSamples", summary.droppedDisplayIntervalSamples);
+        fields.add("Materials.DrawCalls", summary.materialDrawCalls);
+        fields.add("Materials.MapCalls", summary.materialDrawCalls);
+        fields.add("Timing.LoopWorkSemantic", "loop-wall-elapsed-excluding-explicit-frame-and-idle-waits");
+        fields.add("Timing.PresentIntervalSemantic", "consecutive-active-Present-return-not-physical-display");
         fields.add("GPU.QueryFailures", summary.gpuQueryFailures);
         fields.add("GPU.StateErrors", summary.gpuStateErrors);
 

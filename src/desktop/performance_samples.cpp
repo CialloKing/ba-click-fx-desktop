@@ -141,6 +141,8 @@ gpuFxPathPerformanceSample(
     sample.wgcDrainCpuMicroseconds = durationMicroseconds(drainInclusiveCpu);
     sample.wgcOwnedCopySubmitCpuMicroseconds =
         durationMicroseconds(wgc.ownedCopySubmitCpu);
+    sample.wgcAcquireCpuMicroseconds = durationMicroseconds(wgc.acquireCpu);
+    sample.wgcCloseCpuMicroseconds = durationMicroseconds(wgc.closeCpu);
     sample.wgcProducerCallbacks = producerCallbacks;
     sample.wgcFramesAcquired = wgc.framesAcquired;
     sample.wgcFramesSuperseded = wgc.framesSuperseded;
@@ -186,6 +188,8 @@ gpuFxPathPerformanceSample(
         durationMicroseconds(frame.backgroundSampleAge);
     sample.roiVisualBoundsStatus = frame.roi.visualBoundsStatus;
     sample.roiPlanStatus = frame.roi.planStatus;
+    sample.roiPrepareCpuMicroseconds = durationMicroseconds(frame.roiPrepareCpu);
+    sample.materialDrawCalls = frame.fx.materialDrawCalls;
     sample.roiDirtyRectAvailable = frame.roi.dirtyRectAvailable;
     sample.roiPlanAvailable = frame.roi.planAvailable;
     sample.roiPresentDirtyRectApplied = frame.roi.presentDirtyRectApplied;

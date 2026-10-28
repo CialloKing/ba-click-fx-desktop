@@ -6,12 +6,24 @@
 
 #include <array>
 #include <cstddef>
+#include <chrono>
+#include <optional>
 #include <cstdint>
 #include <string_view>
 #include <vector>
 
 namespace bafx::desktop
 {
+
+enum class CpuStage : std::size_t
+{
+    ControlSnapshot, Simulation, Snapshot, RoiPrepare, DiagnosticService, LoopWork,
+    WgcAcquire, WgcClose, Count
+};
+
+inline constexpr std::array<std::string_view, static_cast<std::size_t>(CpuStage::Count)> cpuStageNames{
+    "ControlSnapshot", "Simulation", "Snapshot", "RoiPrepare", "DiagnosticService", "LoopWork",
+    "WgcAcquire", "WgcClose"};
 
 struct MetricSummary
 {
@@ -320,6 +332,10 @@ struct FramePerformanceSample
     bool gpuFxTimingValid{false};
     GpuFxPathPerformanceSample gpuPrimary{};
     GpuFxPathPerformanceSample gpuRecordingRebuild{};
+    std::uint64_t roiPrepareCpuMicroseconds{0U};
+    std::uint64_t wgcAcquireCpuMicroseconds{0U};
+    std::uint64_t wgcCloseCpuMicroseconds{0U};
+    std::uint64_t materialDrawCalls{0U};
 };
 
 struct FrameDiagnosticContext
@@ -341,8 +357,18 @@ struct WorstFrameSnapshot
     FramePerformanceSample sample{};
 };
 
+struct DisplayIntervalSummary
+{
+    std::uint64_t instanceId{0U};
+    MetricSummary intervalMicroseconds{};
+};
+
 struct RuntimePerformanceSummary
 {
+    std::array<MetricSummary, cpuStageNames.size()> cpuStages{};
+    std::vector<DisplayIntervalSummary> displayIntervals{};
+    std::uint64_t droppedDisplayIntervalSamples{0U};
+    std::uint64_t materialDrawCalls{0U};
     WorstFrameSnapshot worstFrame{};
     std::uint64_t frameCount{0U};
     std::uint64_t wgcActiveFrames{0U};
@@ -475,7 +501,8 @@ private:
 class BoundedMetric final
 {
 public:
-    explicit BoundedMetric(std::size_t capacity = 4096U);
+    BoundedMetric();
+    explicit BoundedMetric(std::size_t capacity);
 
     void add(std::uint64_t value) noexcept;
     void reset() noexcept;
@@ -518,9 +545,25 @@ private:
     BoundedMetric finalCompositeMicroseconds_{};
 };
 
+// Consecutive visible presents only; pause, idle and recovery reset continuity.
+class PresentationIntervalTracker final
+{
+public:
+    [[nodiscard]] std::optional<std::uint64_t> observe(
+        std::chrono::nanoseconds now, bool continuous) noexcept;
+    void reset() noexcept
+    {
+        previous_.reset();
+    }
+private:
+    std::optional<std::chrono::nanoseconds> previous_{};
+};
+
 class RuntimePerformanceWindow final
 {
 public:
+    void addCpuStage(CpuStage stage, std::chrono::nanoseconds duration) noexcept;
+    void addPresentationInterval(std::uint64_t instanceId, std::uint64_t microseconds) noexcept;
     void addInput(const InputPerformanceSample& sample) noexcept;
     void addFrame(const FramePerformanceSample& sample,
         const FrameDiagnosticContext& context = {}) noexcept;
@@ -542,6 +585,15 @@ public:
 private:
     void addWgc(const FramePerformanceSample& sample) noexcept;
 
+    struct DisplayIntervalMetric
+    {
+        std::uint64_t instanceId{0U};
+        BoundedMetric metric{};
+    };
+    std::array<BoundedMetric, cpuStageNames.size()> cpuStages_{};
+    std::array<DisplayIntervalMetric, 64U> displayIntervals_{};
+    std::uint64_t droppedDisplayIntervalSamples_{0U};
+    std::uint64_t materialDrawCalls_{0U};
     WorstFrameSnapshot worstFrame_{};
     std::uint64_t frameCount_{0U};
     std::uint64_t wgcActiveFrames_{0U};
@@ -651,6 +703,30 @@ private:
     GpuFxPathPerformanceWindow gpuRecordingRebuild_{};
     BoundedMetric gpuTotalFxMicroseconds_{};
     BoundedMetric gpuRenderCommandSpanMicroseconds_{};
+};
+
+class ScopedCpuMetric final
+{
+public:
+    ScopedCpuMetric(RuntimePerformanceWindow& window, CpuStage stage) noexcept
+        : window_(window), stage_(stage), started_(std::chrono::steady_clock::now())
+    {
+    }
+    ~ScopedCpuMetric()
+    {
+        window_.addCpuStage(stage_, std::chrono::steady_clock::now() - started_ - excluded_);
+    }
+    void exclude(std::chrono::nanoseconds duration) noexcept
+    {
+        excluded_ += duration;
+    }
+    ScopedCpuMetric(const ScopedCpuMetric&) = delete;
+    ScopedCpuMetric& operator=(const ScopedCpuMetric&) = delete;
+private:
+    RuntimePerformanceWindow& window_;
+    CpuStage stage_;
+    std::chrono::steady_clock::time_point started_;
+    std::chrono::nanoseconds excluded_{};
 };
 
 }

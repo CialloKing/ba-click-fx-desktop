@@ -577,7 +577,8 @@ SecondaryRenderSummary renderSecondarySessions(
     const bafx::core::MonotonicTime wallTime,
     const bool commitSimulationFrame,
     const bool requireCurrentBackground,
-    const std::filesystem::path& logPath)
+    const std::filesystem::path& logPath,
+    RuntimePerformanceWindow* performanceWindow)
 {
     SecondaryRenderSummary summary{};
     for (const auto& ownedSession : sessions.sessions())
@@ -624,10 +625,15 @@ SecondaryRenderSummary renderSecondarySessions(
             continue;
         }
 
+        const auto snapshotStartedAt = std::chrono::steady_clock::now();
         bafx::fx::FrameSnapshot snapshot = session.automaticSuppressed() || session.automaticClearPending()
             ? bafx::fx::FrameSnapshot{}
             : session.simulation().snapshot(toViewport(session.window().size()), renderTime);
         applyVisualConfig(snapshot, config);
+        if (performanceWindow != nullptr)
+        {
+            performanceWindow->addCpuStage(CpuStage::Snapshot, std::chrono::steady_clock::now() - snapshotStartedAt);
+        }
         try
         {
             const bafx::windows::CompositionFrameDiagnostics diagnostics =
@@ -635,6 +641,12 @@ SecondaryRenderSummary renderSecondarySessions(
                 snapshot,
                 wallTime,
                 requireCurrentBackground);
+            if (performanceWindow != nullptr)
+            {
+                session.recordPresentationTiming(*performanceWindow,
+                    snapshot.hasDrawableContent() && !requireCurrentBackground);
+                performanceWindow->addCpuStage(CpuStage::RoiPrepare, diagnostics.roiPrepareCpu);
+            }
             session.recordActiveFxRoiFrame(
                 bafx::desktop::framePerformanceSample(diagnostics, 0U, false),
                 diagnostics.frameId,

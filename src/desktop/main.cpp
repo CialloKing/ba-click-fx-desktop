@@ -2498,9 +2498,13 @@ int runApplication(
         clock.now() - spout2HeartbeatPeriod;
     while (!quit && !hostWindow.closeRequested())
     {
+        bafx::desktop::ScopedCpuMetric loopWork(performanceWindow, bafx::desktop::CpuStage::LoopWork);
         accumulateMessageDispatch(pendingMessageDispatch, dispatchMessages(quit));
-        inputHealthDiagnostics.service(logPath, hostWindow.pointerHealth(), GetTickCount64());
-        pointerRoutingDiagnostics.service(logPath, pointerRouter.health(), GetTickCount64());
+        {
+            bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::DiagnosticService);
+            inputHealthDiagnostics.service(logPath, hostWindow.pointerHealth(), GetTickCount64());
+            pointerRoutingDiagnostics.service(logPath, pointerRouter.health(), GetTickCount64());
+        }
         const std::string hotkeyError = control.takeHotkeyError();
         if (!hotkeyError.empty())
         {
@@ -2512,7 +2516,11 @@ int runApplication(
             hostWindow.showWarning(message);
         }
         const bafx::desktop::HostRuntimeSnapshot controlState =
-            control.runtimeSnapshot();
+            [&]()
+            {
+                bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::ControlSnapshot);
+                return control.runtimeSnapshot();
+            }();
         const bool automaticSuppressionChanged = automaticSuppressed != controlState.automaticSuppressed;
         automaticSuppressed = controlState.automaticSuppressed;
         const bool effectsPaused = controlState.paused || automaticSuppressed;
@@ -2552,7 +2560,18 @@ int runApplication(
             break;
         }
         const bafx::fx::SimulationTime loopObservedAt = clock.now();
-        observeWindows(loopObservedAt, effectsPaused);
+        {
+            bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::DiagnosticService);
+            observeWindows(loopObservedAt, effectsPaused);
+        }
+        for (const auto& session : displaySessions.sessions())
+        {
+            if (effectsPaused || !session->effectsEnabled() || session->automaticSuppressed()
+                || !session->simulation().active())
+            {
+                session->resetPresentationTiming();
+            }
+        }
         if (runtimeDeadlineReached(loopObservedAt))
         {
             break;
@@ -4023,6 +4042,13 @@ int runApplication(
                 presentedDrawableContent,
                 renderer.spout2Enabled()});
         const bool shouldRender = renderDecision.shouldRender;
+        if (!shouldRender || displayPowerUnavailable)
+        {
+            for (const auto& session : displaySessions.sessions())
+            {
+                session->resetPresentationTiming();
+            }
+        }
         lastRenderDecision = renderDecision;
         lastRenderDecisionGeneration = appliedGeneration;
         // A powered-down display can leave the composition frame-latency
@@ -4188,6 +4214,7 @@ int runApplication(
                     frameWaitTimeout);
             const bafx::core::MonotonicTime framePacingWaitFinishedAt =
                 clock.now();
+            loopWork.exclude(framePacingWaitFinishedAt - framePacingWaitStartedAt);
             performanceWindow.addFramePacingWake(
                 pacingWait.wake,
                 bafx::desktop::durationMicroseconds(
@@ -4519,6 +4546,17 @@ int runApplication(
         }
         if ((!effectsPaused || enteringPause) && config.effects.enabled)
         {
+            bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::Simulation);
+            if (options.continuousTrailDemo && demoStartedAt.has_value() && renderCoordinatorThisIteration)
+            {
+                // Exercise live trail growth without injecting input into the desktop.
+                const double phase = std::chrono::duration<double>(wallTime - *demoStartedAt).count();
+                const auto viewport = bafx::desktop::toViewport(window.size());
+                simulation.pointerMove({
+                    static_cast<float>(viewport.width * (0.5 + 0.2 * std::sin(phase * 2.0))),
+                    static_cast<float>(viewport.height * (0.5 + 0.2 * std::sin(phase * 3.0)))},
+                    viewport, renderTime, wallTime);
+            }
             for (const auto& ownedSession : displaySessions.sessions())
             {
                 ownedSession->simulation().advance(renderTime);
@@ -4526,11 +4564,14 @@ int runApplication(
         }
         if (renderCoordinatorThisIteration)
         {
+            const auto snapshotStartedAt = std::chrono::steady_clock::now();
             bafx::fx::FrameSnapshot snapshot = displaySession.effectsEnabled()
                 && !automaticSuppressed && !displaySession.automaticClearPending()
                 ? simulation.snapshot(bafx::desktop::toViewport(window.size()), renderTime)
                 : bafx::fx::FrameSnapshot{};
             bafx::desktop::applyVisualConfig(snapshot, config);
+            performanceWindow.addCpuStage(bafx::desktop::CpuStage::Snapshot,
+                std::chrono::steady_clock::now() - snapshotStartedAt);
             lastPresentedDrawableContent = snapshot.hasDrawableContent();
             // A paused DComp surface can persist indefinitely. Its last frame
             // may only bake a current background; normal animation tolerates
@@ -4956,6 +4997,8 @@ int runApplication(
             }
             const bafx::windows::CompositionFrameDiagnostics&
                 completedFrameDiagnostics = *frameDiagnostics;
+            displaySession.recordPresentationTiming(performanceWindow,
+                lastPresentedDrawableContent && !effectsPaused);
             recordSpout2Status();
             displaySession.recordPresentedFrame(
                 lastPresentedDrawableContent,
@@ -5266,7 +5309,8 @@ int runApplication(
                 // displays need the same fresh-background boundary as the
                 // coordinator before retaining that frame.
                 effectsPaused,
-                logPath));
+                logPath,
+                &performanceWindow));
         }
         if (renderCoordinatorThisIteration && options.smokeTest)
         {
@@ -5322,6 +5366,7 @@ int runApplication(
         if (performanceNow - performanceWindowStartedAt
             >= performanceReportInterval)
         {
+            bafx::desktop::ScopedCpuMetric timing(performanceWindow, bafx::desktop::CpuStage::DiagnosticService);
             previousPerformanceLogTiming =
                 bafx::desktop::appendPerformanceWindow(
                     logPath,
@@ -5414,10 +5459,12 @@ int runApplication(
                     }
                 }
             }
+            const auto idleWaitStartedAt = std::chrono::steady_clock::now();
             const bafx::desktop::PausedWaitResult pausedWait =
                 bafx::desktop::waitForAnyPausedInvalidation(
                     pausedWaitables,
                     pausedControlPollMilliseconds);
+            loopWork.exclude(std::chrono::steady_clock::now() - idleWaitStartedAt);
             switch (pausedWait.wake)
             {
             case bafx::desktop::PausedWaitWake::DeviceRemoved:

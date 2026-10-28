@@ -322,6 +322,8 @@ struct WgcBackgroundDrainDiagnostics
     std::uint64_t configurationIterationConsecutiveRejectedFrames{0U};
     bool frameConfigurationIterationConfirmed{false};
     // This is only the CPU duration of issuing CopySubresourceRegion.
+    std::chrono::nanoseconds acquireCpu{};
+    std::chrono::nanoseconds closeCpu{};
     std::chrono::nanoseconds ownedCopySubmitCpu{};
 };
 
