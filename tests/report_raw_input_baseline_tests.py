@@ -58,7 +58,7 @@ def _interval(background_mode: str, raw_messages: int) -> dict[str, object]:
         "Output.Width": 2560,
         "Output.Height": 1440,
         "Window.Final": "false",
-        "Window.DurationUs": 10_500_000,
+        "Window.DurationUs": 10_000_000,
         "Window.PresentedFps": 120.0,
         "Background.CompositeStatus": (
             "participating" if background_aware else "inactive"
@@ -248,6 +248,24 @@ class RawInputBaselineReporterTests(unittest.TestCase):
                 ],
             )
             self.assertIn("# P0 Raw Input baseline", REPORTER.render_markdown(report))
+
+    def test_fx_only_fallback_requires_consistent_logs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = RawInputBaselineFixture(root)
+            path = root / "fx-only" / REPORTER.CONFIG_NAME
+            path.write_text(path.read_text().replace("recording-compatible", "light-background"))
+            with self.assertRaises(REPORTER.ValidationError):
+                REPORTER.build_report(root)
+            fixture.intervals["fx-only"]["Background.Mode"] = "light-background"
+            fixture._write_log("fx-only", "light-background")
+            self.assertEqual("passed", REPORTER.build_report(root)["status"])
+            manifest = json.loads((root / "capture.json").read_text())
+            manifest["scenarioId"] = REPORTER.EXPECTED_SCENARIO
+            for name, mode in manifest["modes"].items():
+                mode["backgroundMode"] = REPORTER.EXPECTED_BACKGROUND_MODES[name]
+            (root / "capture.json").write_text(json.dumps(manifest))
+            self.assertEqual("passed", REPORTER.build_report(root)["status"])
 
     def test_zero_raw_input_pair_is_explicitly_unsupported(self):
         with tempfile.TemporaryDirectory() as temporary:

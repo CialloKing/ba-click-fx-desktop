@@ -21,10 +21,11 @@ from typing import Any
 
 
 EXPECTED_SCHEMA = 1
-EXPECTED_SCENARIO = "p0-raw-input-down-v1"
+EXPECTED_SCENARIO = "p0-raw-input-down-v2"
+LEGACY_SCENARIO = "p0-raw-input-down-v1"
 MODE_DIRECTORIES = ("fx-only", "background-aware")
 EXPECTED_BACKGROUND_MODES = {
-    "fx-only": "recording-compatible",
+    "fx-only": "light-background",
     "background-aware": "background-aware",
 }
 LOG_NAME = "ba-click-fx-desktop-support.log"
@@ -210,7 +211,7 @@ def _validate_geometry(mode: dict[str, Any], context: str) -> None:
 def _validate_manifest(manifest: dict[str, Any]) -> tuple[int, int]:
     if manifest.get("schemaVersion") != EXPECTED_SCHEMA:
         raise ValidationError(f"manifest schemaVersion must be {EXPECTED_SCHEMA}")
-    if manifest.get("scenarioId") != EXPECTED_SCENARIO:
+    if manifest.get("scenarioId") not in (EXPECTED_SCENARIO, LEGACY_SCENARIO):
         raise ValidationError(f"manifest scenarioId must be {EXPECTED_SCENARIO}")
     if manifest.get("captureStatus") != "captured":
         raise ValidationError("manifest captureStatus must be captured")
@@ -259,7 +260,12 @@ def _load_and_validate_configs(root: Path, manifest: dict[str, Any]) -> dict[str
             actual_mode = configurations[name]["background"]["mode"]
         except (KeyError, TypeError) as error:
             raise ValidationError(f"{name}: configuration has no background.mode") from error
-        if actual_mode != EXPECTED_BACKGROUND_MODES[name]:
+        # Old collectors requested recording-compatible. Only accept a fallback when
+        # the saved config and both effective-mode log records agree on it.
+        legacy_fx = name == "fx-only" and manifest["scenarioId"] == LEGACY_SCENARIO
+        expected = "recording-compatible" if legacy_fx else EXPECTED_BACKGROUND_MODES[name]
+        requested = manifest["modes"][name].get("backgroundMode", expected if manifest["scenarioId"] == LEGACY_SCENARIO else None)
+        if requested != expected or actual_mode not in (expected, EXPECTED_BACKGROUND_MODES[name]):
             raise ValidationError(f"{name}: configuration has the wrong background.mode")
     comparable = json.loads(json.dumps(configurations["fx-only"]))
     background = json.loads(json.dumps(configurations["background-aware"]))
@@ -285,7 +291,8 @@ def _load_mode(root: Path, name: str, duration_ms: int) -> ModeEvidence:
     if len(intervals) != 1:
         raise ValidationError(f"{path}: expected one complete performance interval")
     interval = intervals[0]
-    minimum_us = (duration_ms - 250) * 1000
+    # The last partial window is not part of the periodic 10-second measurement.
+    minimum_us = min(10_000, duration_ms - 250) * 1000
     if _integer(interval, "Window.DurationUs", str(path)) < minimum_us:
         raise ValidationError(f"{path}: performance interval is too short")
     return ModeEvidence(
@@ -300,7 +307,7 @@ def _load_mode(root: Path, name: str, duration_ms: int) -> ModeEvidence:
     )
 
 
-def _validate_receiver(mode: dict[str, Any], click_count: int, context: str) -> None:
+def _validate_receiver(mode: dict[str, Any], click_count: int, context: str, duration_ms: int) -> None:
     if mode.get("captureStatus") != "captured":
         raise ValidationError(f"{context}: receiver capture did not complete")
     if mode.get("exitCode") != 0 or mode.get("hostExitedNormally") is not True:
@@ -326,7 +333,7 @@ def _validate_receiver(mode: dict[str, Any], click_count: int, context: str) -> 
     command_line = mode.get("commandLine")
     if type(command_line) is not list or not command_line:
         raise ValidationError(f"{context}: commandLine is missing")
-    if not any(argument == "--quit-after-ms=10500" for argument in command_line):
+    if [a for a in command_line if a.startswith("--quit-after-ms=")] != [f"--quit-after-ms={duration_ms}"]:
         raise ValidationError(f"{context}: commandLine has no bounded Host lifetime")
     forbidden_prefixes = ("--demo-age-ms=", "--demo-delay-ms=", "--disable-raw-input")
     if any(argument.startswith(prefix) for argument in command_line for prefix in forbidden_prefixes):
@@ -351,10 +358,9 @@ def _require_metric(
 
 
 def _validate_log(
-    evidence: ModeEvidence, click_count: int
+    evidence: ModeEvidence, click_count: int, expected_background: str
 ) -> dict[str, Any]:
     context = evidence.name
-    expected_background = EXPECTED_BACKGROUND_MODES[evidence.name]
     if evidence.configuration.get("Background.Mode") != expected_background:
         raise ValidationError(f"{context}: configuration background mode mismatch")
     if evidence.interval.get("Background.Mode") != expected_background:
@@ -425,7 +431,7 @@ def build_report(root: Path) -> dict[str, Any]:
     manifest = _load_json(root / "capture.json")
     duration_ms, click_count = _validate_manifest(manifest)
     for name in MODE_DIRECTORIES:
-        _validate_receiver(manifest["modes"][name], click_count, name)
+        _validate_receiver(manifest["modes"][name], click_count, name, duration_ms)
     configurations = _load_and_validate_configs(root, manifest)
     evidence = {
         name: _load_mode(root, name, duration_ms) for name in MODE_DIRECTORIES
@@ -442,7 +448,8 @@ def build_report(root: Path) -> dict[str, Any]:
         second = evidence["background-aware"].interval.get(key) if key.startswith("Output.") else evidence["background-aware"].support.get(key)
         if first != second:
             raise ValidationError(f"paired logs differ at {key}: {first!r} != {second!r}")
-    modes = {name: _validate_log(evidence[name], click_count) for name in MODE_DIRECTORIES}
+    modes = {name: _validate_log(evidence[name], click_count, configurations[name]["background"]["mode"])
+             for name in MODE_DIRECTORIES}
     statuses = {mode["status"] for mode in modes.values()}
     if statuses == {"passed"}:
         status = "passed"
@@ -456,7 +463,7 @@ def build_report(root: Path) -> dict[str, Any]:
     return {
         "schemaVersion": EXPECTED_SCHEMA,
         "status": status,
-        "scenarioId": EXPECTED_SCENARIO,
+        "scenarioId": manifest["scenarioId"],
         "revision": manifest["revision"],
         "capturedAtUtc": manifest.get("capturedAtUtc"),
         "durationMs": duration_ms,

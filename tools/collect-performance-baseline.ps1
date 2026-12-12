@@ -53,11 +53,11 @@ $pairedRenderScenario = 'paired-render-v1'
 $rawInputScenario = 'p0-raw-input-down-v1'
 $scenarioId = if ($Scenario -eq $rawInputScenario)
 {
-    $rawInputScenario
+    'p0-raw-input-down-v2'
 }
 else
 {
-    'p0-static-click-message-pressure-v3'
+    'p0-static-click-message-pressure-v4'
 }
 $demoAgeMilliseconds = 130
 $demoDelayMilliseconds = 50
@@ -2556,8 +2556,9 @@ Write-CaptureManifest -Path $manifestPath -Manifest $manifest
 
 try
 {
+    # Recording-compatible can activate WGC or fall back depending on the OS build.
     foreach ($mode in @(
-            [ordered]@{ name = 'fx-only'; backgroundMode = 'recording-compatible' },
+            [ordered]@{ name = 'fx-only'; backgroundMode = 'light-background' },
             [ordered]@{ name = 'background-aware'; backgroundMode = 'background-aware' }))
     {
         if ($Scenario -eq $rawInputScenario)

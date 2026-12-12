@@ -108,7 +108,7 @@ class CaptureFixture:
         self.intervals: dict[str, dict[str, object]] = {}
         manifest = {
             "schemaVersion": 1,
-            "scenarioId": "p0-static-click-message-pressure-v3",
+            "scenarioId": "p0-static-click-message-pressure-v4",
             "captureStatus": "captured",
             "revision": "0123456789abcdef0123456789abcdef01234567",
             "workingTreeDirty": False,
@@ -124,7 +124,7 @@ class CaptureFixture:
             "modes": {},
         }
         for name, background_mode in (
-            ("fx-only", "recording-compatible"),
+            ("fx-only", "light-background"),
             ("background-aware", "background-aware"),
         ):
             directory = root / name
@@ -175,7 +175,7 @@ class CaptureFixture:
             "Display.RefreshRateDenominator": 1,
             "Display.RefreshRateHz": 120.0,
         }
-        mode = "background-aware" if name == "background-aware" else "recording-compatible"
+        mode = "background-aware" if name == "background-aware" else "light-background"
         blocks = [
             _event("Process.Startup", session, {"Product.Version": "0.1.0-test"}),
             _event("SupportReport", session, support),

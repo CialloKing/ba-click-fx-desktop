@@ -18,10 +18,11 @@ from typing import Any
 
 
 EXPECTED_SCHEMA = 1
-EXPECTED_SCENARIO = "p0-static-click-message-pressure-v3"
+EXPECTED_SCENARIO = "p0-static-click-message-pressure-v4"
+LEGACY_SCENARIO = "p0-static-click-message-pressure-v3"
 MODE_DIRECTORIES = ("fx-only", "background-aware")
 EXPECTED_BACKGROUND_MODES = {
-    "fx-only": "recording-compatible",
+    "fx-only": "light-background",
     "background-aware": "background-aware",
 }
 LOG_NAME = "ba-click-fx-desktop-support.log"
@@ -224,7 +225,7 @@ def _validate_manifest(manifest: dict[str, Any]) -> tuple[int, int]:
         raise ValidationError(
             f"manifest schemaVersion must be {EXPECTED_SCHEMA}"
         )
-    if manifest.get("scenarioId") != EXPECTED_SCENARIO:
+    if manifest.get("scenarioId") not in (EXPECTED_SCENARIO, LEGACY_SCENARIO):
         raise ValidationError(f"manifest scenarioId must be {EXPECTED_SCENARIO}")
     if manifest.get("captureStatus") != "captured":
         raise ValidationError("manifest captureStatus must be captured")
@@ -261,8 +262,6 @@ def _validate_manifest(manifest: dict[str, Any]) -> tuple[int, int]:
         mode = modes[name]
         if type(mode) is not dict:
             raise ValidationError(f"manifest mode {name} must be an object")
-        if mode.get("backgroundMode") != EXPECTED_BACKGROUND_MODES[name]:
-            raise ValidationError(f"manifest mode {name} has the wrong backgroundMode")
         if mode.get("exitCode") != 0:
             raise ValidationError(f"manifest mode {name} did not exit successfully")
         if mode.get("postedMessages") != message_count:
@@ -317,7 +316,12 @@ def _load_and_validate_configs(
             raise ValidationError(
                 f"{name}: configuration file has no background.mode"
             ) from error
-        if actual_mode != EXPECTED_BACKGROUND_MODES[name]:
+        # Old collectors requested recording-compatible. Only accept a fallback when
+        # the saved config and both effective-mode log records agree on it.
+        legacy_fx = name == "fx-only" and manifest["scenarioId"] == LEGACY_SCENARIO
+        expected = "recording-compatible" if legacy_fx else EXPECTED_BACKGROUND_MODES[name]
+        requested = manifest["modes"][name].get("backgroundMode")
+        if requested != expected or actual_mode not in (expected, EXPECTED_BACKGROUND_MODES[name]):
             raise ValidationError(f"{name}: configuration file has the wrong mode")
     return configurations
 
@@ -335,9 +339,8 @@ def _require_same_capture_identity(evidence: dict[str, ModeEvidence]) -> None:
             )
 
 
-def _validate_mode(mode: ModeEvidence, message_count: int) -> None:
+def _validate_mode(mode: ModeEvidence, message_count: int, expected_background: str) -> None:
     context = mode.name
-    expected_background = EXPECTED_BACKGROUND_MODES[mode.name]
     if mode.configuration.get("Background.Mode") != expected_background:
         raise ValidationError(f"{context}: configuration background mode mismatch")
     if mode.interval.get("Background.Mode") != expected_background:
@@ -628,7 +631,7 @@ def build_report(root: Path) -> dict[str, Any]:
     }
     _require_same_capture_identity(evidence)
     for mode in evidence.values():
-        _validate_mode(mode, message_count)
+        _validate_mode(mode, message_count, configurations[mode.name]["background"]["mode"])
 
     modes = {name: _mode_result(evidence[name]) for name in MODE_DIRECTORIES}
     comparisons: dict[str, dict[str, int | float | None]] = {}
@@ -652,7 +655,7 @@ def build_report(root: Path) -> dict[str, Any]:
     return {
         "schemaVersion": 1,
         "status": "passed",
-        "scenarioId": EXPECTED_SCENARIO,
+        "scenarioId": manifest["scenarioId"],
         "revision": manifest.get("revision"),
         "capturedAtUtc": manifest.get("capturedAtUtc"),
         "durationMs": duration_ms,
