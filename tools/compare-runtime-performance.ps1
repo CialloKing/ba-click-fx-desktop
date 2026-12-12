@@ -17,12 +17,15 @@ if (@(Get-Process -Name 'ba-click-fx-desktop' -ErrorAction SilentlyContinue).Cou
 $root = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $root) { throw "Output directory already exists: $root" }
 $null = New-Item -ItemType Directory -Path $root
+# Allow WGC to acquire a fresh sample before the demo latches its composition path.
+$hostDuration = $DurationMilliseconds + 10000
 $manifest = [ordered]@{
     schemaVersion = 1
     scenario = 'runtime-performance-first-round'
     beforeSha256 = (Get-FileHash -LiteralPath $before -Algorithm SHA256).Hash
     afterSha256 = (Get-FileHash -LiteralPath $after -Algorithm SHA256).Hash
     durationMilliseconds = $DurationMilliseconds
+    warmupMilliseconds = 10000
     pairs = $Pairs
     completed = @()
 }
@@ -46,12 +49,12 @@ foreach ($scene in @('default-click', 'dense-click', 'continuous-trail')) {
                 }
                 if ($scene -eq 'continuous-trail') { $config.effects.trailLength = 5 }
                 $config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $runRoot 'BAFX.config.json') -Encoding utf8
-                $arguments = @('--disable-raw-input', "--quit-after-ms=$DurationMilliseconds")
+                $arguments = @('--disable-raw-input', '--demo-delay-ms=5000', "--quit-after-ms=$hostDuration")
                 $arguments += if ($scene -eq 'continuous-trail') { '--demo-continuous-trail' } else { '--demo-age-ms=130' }
                 $started = [DateTime]::UtcNow
                 $process = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $runRoot -WindowStyle Hidden -PassThru
                 try {
-                    if (-not $process.WaitForExit($DurationMilliseconds + 20000)) {
+                    if (-not $process.WaitForExit($hostDuration + 20000)) {
                         throw "Diagnostic process timed out: $name"
                     }
                     if ($process.ExitCode -ne 0) { throw "Diagnostic process failed: $name ($($process.ExitCode))" }

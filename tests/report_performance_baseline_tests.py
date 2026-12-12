@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import runpy
 import tempfile
 import unittest
 
@@ -317,6 +318,33 @@ class PerformanceBaselineReporterTests(unittest.TestCase):
                 REPORTER.ValidationError, "did not participate"
             ):
                 REPORTER.build_report(fixture.root)
+
+
+class RuntimeReportTests(unittest.TestCase):
+    runtime = runpy.run_path(str(SCRIPT_PATH.with_name("report-runtime-performance.py")))
+
+    def test_complete_matrix_needs_unique_pairs_and_directories(self):
+        validate = self.runtime["validate_matrix"]
+        runs = [dict(scene=s, mode=m, pair=i, variant=v, name=f"{s}-{m}-{i}-{v}")
+                for s in self.runtime["SCENES"] for m in REPORTER.MODE_DIRECTORIES
+                for i in range(1, 4) for v in "AB"]
+        manifest = dict(schemaVersion=1, scenario="runtime-performance-first-round",
+                        durationMilliseconds=30000, pairs=3, completed=runs)
+        self.assertTrue(validate(manifest, False))
+        runs.pop()
+        self.assertFalse(validate(manifest, True))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            validate(manifest, False)
+        manifest["completed"] = runs[:2] * 18
+        for partial in (False, True):
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                validate(manifest, partial)
+
+    def test_wgc_without_compositing_is_not_background_aware(self):
+        window = {"Window.FrameCount": 100, "WGC.ActiveFrames": 100,
+                  "Background.ParticipatingFrames": 0, "Background.CompositeStatus": "latched-fx-only"}
+        with self.assertRaisesRegex(ValueError, "participate"):
+            self.runtime["validate_path"]([window], "background-aware", Path("fixture"))
 
 
 if __name__ == "__main__":
