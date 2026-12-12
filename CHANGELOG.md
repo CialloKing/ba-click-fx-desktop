@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.3.5 - 2026-12-13
+
+- 连续同材质粒子合批绘制，保留原有混合顺序、拖尾插入位置和默认视觉参数；复用模拟快照、拖尾网格和指针输入缓冲。
+- 渲染循环共享不可变配置快照，不再每次复制程序规则。保存设置和增删预设时，文件写入不再占用渲染读取的状态锁；写入失败继续使用原配置和预设目录。
+- 周期性能统计和写盘移至后台，队列繁忙时跳过报告而不等待，正常退出排空；新增呈现间隔、配置保存及捕获阶段计时。
+- 纯特效性能采集改用浅色背景模式，兼容旧基线。运行时对照校验六场景配对、配置哈希、独立日志会话和背景实际参与情况，排除预热窗口与未配对样本。
+- 配置仍为 schema 21，预设格式、默认开关与安装维护流程不变。未扩大 HDR、多屏、无边框捕获或录屏兼容的支持范围。
+
+**Runtime performance and stability.** Consecutive particles now share draw calls without changing blend order or default visuals. Simulation, trail and input buffers are reused. The render loop reads immutable settings; configuration and profile writes no longer hold the render state lock during file I/O. Periodic performance reporting runs in the background. Benchmark tools distinguish actual background composition from WGC activity and reject incomplete or inconsistent comparisons. Settings remain at schema 21; preset formats and capture support are unchanged.
+
 ## 0.3.4 - 2026-10-26
 
 - 安装更新、卸载与独立修复共用进程检查：按完整 EXE 路径核实目标，控制中心先保存快捷键草稿及待提交设置并退出，再关闭 Host；其他目录的同名便携实例不受影响。

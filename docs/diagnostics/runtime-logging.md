@@ -122,3 +122,10 @@
 正常退出会排空等待任务并写入非空末次窗口。后台线程或窗口初始化失败时记录一次
 `Performance.AsyncFallback` 并保留同步路径。只有周期性能报告改为后台执行，其他诊断事件
 保持原行为。验证环境和剩余验收项见 [第一轮性能报告](../validation/runtime-performance-2026-10-29.md)。
+
+### 0.3.5 设置事务
+
+`Control.Mutation.Completed` 中 `Control.Transaction.TotalUs` 是从开始执行控制操作到整理诊断字段时的经过时间，
+不含等待前一笔事务的时间。`StateLockHeldUs` 累加已计时的状态锁持有时间，不含等待锁的时间；
+`PersistenceUs` 记录配置或预设存储调用的耗时。二者都不是端到端输入延迟，也不应直接相加推算事务总耗时。
+配置和预设仍由 Host 串行写入。写盘期间渲染侧可以继续读取上一个完整快照，成功后才发布新状态。
