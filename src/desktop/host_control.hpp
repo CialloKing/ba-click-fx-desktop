@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -115,6 +116,18 @@ private:
     DWORD lastError_{ERROR_SUCCESS};
 };
 
+// Internal persistence seam; production keeps the atomic, write-through store.
+struct HostStorage final
+{
+    const void* context{nullptr};
+    bafx::config::ConfigSaveResult (*saveConfig)(const void*,
+        const std::filesystem::path&, const bafx::config::Config&) noexcept{nullptr};
+    FxProfileStoreResult (*saveProfile)(const void*, FxProfileStore&,
+        std::string_view, const bafx::config::EffectsConfig&) noexcept{nullptr};
+    FxProfileStoreResult (*removeProfile)(const void*, FxProfileStore&,
+        std::string_view) noexcept{nullptr};
+};
+
 class HostControlPlane final
 {
 public:
@@ -140,7 +153,8 @@ public:
         bafx::windows::NamedPipeIpcServer::Options ipcOptions,
         HostSystemIntegration systemIntegration,
         bafx::windows::RecordingCompatibleAvailability
-            recordingCompatibleAvailability);
+            recordingCompatibleAvailability,
+        HostStorage storage = {});
     ~HostControlPlane();
 
     HostControlPlane(const HostControlPlane&) = delete;
@@ -206,6 +220,12 @@ private:
     [[nodiscard]] static std::string stateJson(const HostStateSnapshot& state);
     [[nodiscard]] static std::string displayStateJson(
         const DisplayStateSnapshot& state);
+    [[nodiscard]] bafx::config::ConfigSaveResult saveConfiguration(
+        const bafx::config::Config& candidate);
+    [[nodiscard]] bool generationMatches(std::uint64_t expected);
+    [[nodiscard]] bafx::config::ConfigSaveResult persistAndPublish(
+        bafx::config::Config candidate, bool renderConfigChanged = true,
+        bool configureApplicationRules = false);
     void normalizeRecordingCompatibleStartup() noexcept;
     void appendRecordingCompatibleDiagnostic(
         std::string_view eventName,
@@ -216,6 +236,10 @@ private:
     mutable std::mutex mutex_{};
     // No window-thread rendezvous may hold mutex_: the render owner reads it.
     std::mutex mutationMutex_{};
+    // Accessed only by the serialized mutation owner, never the render reader.
+    std::chrono::nanoseconds mutationStateLockTime_{};
+    std::chrono::nanoseconds mutationPersistenceTime_{};
+    std::chrono::steady_clock::time_point mutationStartedAt_{};
     HostHotkeys* hotkeys_{nullptr};
     HWND hostWindow_{nullptr};
     std::mutex hotkeyQueueMutex_{};
@@ -227,7 +251,7 @@ private:
     std::atomic<bool> hotkeyErrorPending_{false};
     std::string hotkeyActionError_{};
     std::filesystem::path configPath_{};
-    FxProfileStore fxProfileStore_;
+    std::shared_ptr<const FxProfileStore> fxProfileStore_;
     bafx::config::Config config_{};
     ApplicationRuleMonitor applicationRules_;
     std::uint64_t generation_{1U};
@@ -242,6 +266,7 @@ private:
     bafx::windows::RecordingCompatibleAvailability
         recordingCompatibleAvailability_{};
     HostSystemIntegration systemIntegration_{};
+    HostStorage storage_{};
     bafx::windows::NamedPipeIpcServer ipc_;
 };
 

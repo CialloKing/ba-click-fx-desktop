@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <array>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -100,6 +102,86 @@ struct FakeSystemIntegration final
             bafx::windows::StartupRegistrationOperation::QueryValue,
             ERROR_SUCCESS,
             {}};
+    }
+};
+
+struct GatedHostStorage
+{
+    mutable std::mutex mutex;
+    mutable std::condition_variable ready;
+    mutable bool entered{false};
+    mutable bool released{false};
+    mutable unsigned calls{0U};
+    bool fail{false};
+
+    bool waitUntilEntered() const
+    {
+        std::unique_lock lock(mutex);
+        return ready.wait_for(lock, std::chrono::seconds(2), [&]
+        {
+            return entered;
+        });
+    }
+    void release() const
+    {
+        std::lock_guard lock(mutex);
+        released = true;
+        ready.notify_all();
+    }
+    void enterAndWait() const
+    {
+        std::unique_lock lock(mutex);
+        ++calls;
+        entered = true;
+        ready.notify_all();
+        ready.wait(lock, [&]
+        {
+            return released;
+        });
+    }
+    static bafx::config::ConfigSaveResult save(const void* context,
+        const std::filesystem::path& path, const bafx::config::Config& config) noexcept
+    {
+        const auto& gate = *static_cast<const GatedHostStorage*>(context);
+        gate.enterAndWait();
+        return gate.fail
+            ? bafx::config::ConfigSaveResult{bafx::config::ConfigStatus::WriteError, "injected storage failure"}
+            : bafx::config::saveConfigAtomic(path, config);
+    }
+    static bafx::desktop::FxProfileStoreResult saveProfile(const void* context,
+        bafx::desktop::FxProfileStore& store, const std::string_view name,
+        const bafx::config::EffectsConfig& effects) noexcept
+    {
+        const auto& gate = *static_cast<const GatedHostStorage*>(context);
+        const auto result = gate.fail
+            ? bafx::desktop::FxProfileStoreResult{bafx::desktop::FxProfileStoreStatus::IoError, "injected profile failure"}
+            : store.save(name, effects);
+        // Pause after mutating the candidate to detect shared-directory leaks.
+        gate.enterAndWait();
+        return result;
+    }
+    static bafx::desktop::FxProfileStoreResult removeProfile(const void* context,
+        bafx::desktop::FxProfileStore& store, const std::string_view name) noexcept
+    {
+        const auto& gate = *static_cast<const GatedHostStorage*>(context);
+        const auto result = gate.fail
+            ? bafx::desktop::FxProfileStoreResult{bafx::desktop::FxProfileStoreStatus::IoError, "injected profile failure"}
+            : store.remove(name);
+        gate.enterAndWait();
+        return result;
+    }
+};
+
+struct PendingGatedHostWork
+{
+    const GatedHostStorage& gate;
+    std::future<bafx::windows::IpcClientResponse> writer;
+    std::future<bafx::windows::IpcClientResponse> secondWriter;
+    std::future<std::pair<bafx::desktop::HostRuntimeSnapshot, bafx::desktop::HostStateSnapshot>> reader;
+    ~PendingGatedHostWork()
+    {
+        // Release first, even on an assertion/launch failure, before futures join.
+        gate.release();
     }
 };
 
@@ -1614,4 +1696,183 @@ BAFX_TEST(host_control_fx_profiles_are_atomic_effects_only_transactions)
     BAFX_CHECK(afterRemove.activeFxProfile == "自定义");
     BAFX_CHECK(!std::filesystem::exists(
         temporary.directoryPath() / L"fx-profiles" / L"夜间 柔和.json"));
+}
+
+BAFX_TEST(host_control_slow_and_failed_saves_publish_complete_snapshots_without_blocking_render)
+{
+    const std::array requests{
+        R"(SetConfig {"generation":1,"path":"effects.opacity","value":0.25})",
+        R"(SetFxParam {"generation":1,"path":"effects.opacity","value":0.25})",
+        R"(SetFxParams {"generation":1,"patch":{"effects.opacity":0.25}})",
+        "ResetFxConfig",
+        R"(SetDisplayOverride {"generation":1,"displayKey":"displayconfig-v1-sha256:gate","enabled":false,"hdrEnabled":false,"framePacing":"120"})"};
+    for (const bool fail : {false, true})
+    {
+        for (const auto request : requests)
+        {
+            TemporaryConfigDirectory temporary;
+            auto initial = bafx::config::defaultConfig();
+            initial.background.mode = bafx::config::RenderMode::LightBackground;
+            initial.effects.opacity = 0.75F;
+            BAFX_CHECK(bafx::config::saveConfigAtomic(temporary.configPath(), initial).succeeded());
+            GatedHostStorage storage;
+            storage.fail = fail;
+            bafx::windows::NamedPipeIpcServer::Options options;
+            options.pipeName = testPipeName();
+            bafx::desktop::HostControlPlane control(temporary.configPath(), initial, options, {},
+                bafx::windows::recordingCompatibleAvailabilityForBuild(26300U), {&storage, &GatedHostStorage::save});
+            BAFX_CHECK(control.start(false).serviceStarted);
+            bafx::windows::IpcClientOptions clientOptions;
+            clientOptions.pipeName = options.pipeName;
+            clientOptions.timeoutMilliseconds = 4'000U;
+            const bafx::windows::NamedPipeIpcClient client(clientOptions);
+            PendingGatedHostWork work{storage};
+            work.writer = std::async(std::launch::async, [&]
+            {
+                return client.transact(request);
+            });
+            const bool entered = storage.waitUntilEntered();
+            work.reader = std::async(std::launch::async, [&]
+            {
+                return std::pair{control.runtimeSnapshot(), control.snapshot()};
+            });
+            const bool readable = work.reader.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+            // Queue a stale mutation while the first transaction still owns persistence.
+            if (!fail)
+            {
+                work.secondWriter = std::async(std::launch::async, [&]
+                {
+                    return client.transact(R"(SetConfig {"generation":1,"path":"effects.opacity","value":0.5})");
+                });
+            }
+            storage.release();
+            const auto saved = work.writer.get();
+            const auto observed = work.reader.get();
+            bafx::test::check(entered && readable, std::string(request) + ": " + saved.errorCode + ": " + saved.errorMessage);
+            BAFX_CHECK(observed.first.config.effects.opacity == 0.75F);
+            BAFX_CHECK(observed.first.configGeneration == 1U);
+            BAFX_CHECK(observed.second.config.effects.opacity == 0.75F);
+            BAFX_CHECK(observed.second.generation == 1U);
+            BAFX_CHECK(saved.succeeded() == !fail);
+            if (fail)
+            {
+                BAFX_CHECK(saved.errorCode == "config_write_failed");
+            }
+            else
+            {
+                BAFX_CHECK(work.secondWriter.get().errorCode == "generation_conflict");
+            }
+            const auto published = control.snapshot();
+            BAFX_CHECK(published.generation == (fail ? 1U : 2U));
+            BAFX_CHECK(published.configGeneration == (fail ? 1U : 2U));
+            BAFX_CHECK(storage.calls == 1U);
+            const auto disk = bafx::config::loadConfig(temporary.configPath());
+            BAFX_CHECK(disk.succeeded());
+            BAFX_CHECK(bafx::config::toJson(disk.config) == bafx::config::toJson(published.config));
+            if (fail)
+            {
+                BAFX_CHECK(bafx::config::toJson(published.config) == bafx::config::toJson(initial));
+            }
+        }
+    }
+}
+
+BAFX_TEST(host_control_profile_io_publishes_an_immutable_catalog_only_after_success)
+{
+    for (const bool fail : {false, true})
+    {
+        for (const bool remove : {false, true})
+        {
+            TemporaryConfigDirectory temporary;
+            auto initial = bafx::config::defaultConfig();
+            initial.background.mode = bafx::config::RenderMode::LightBackground;
+            initial.effects.opacity = 0.37F;
+            if (remove)
+            {
+                bafx::desktop::FxProfileStore store(temporary.directoryPath() / L"fx-profiles");
+                BAFX_CHECK(store.save("gate-profile", initial.effects).succeeded());
+            }
+            GatedHostStorage storage;
+            storage.fail = fail;
+            bafx::windows::NamedPipeIpcServer::Options options;
+            options.pipeName = testPipeName();
+            bafx::desktop::HostControlPlane control(temporary.configPath(), initial, options, {},
+                bafx::windows::recordingCompatibleAvailabilityForBuild(26300U),
+                {&storage, nullptr, &GatedHostStorage::saveProfile, &GatedHostStorage::removeProfile});
+            BAFX_CHECK(control.start(false).serviceStarted);
+            bafx::windows::IpcClientOptions clientOptions;
+            clientOptions.pipeName = options.pipeName;
+            clientOptions.timeoutMilliseconds = 4'000U;
+            const bafx::windows::NamedPipeIpcClient client(clientOptions);
+            const auto before = control.snapshot();
+            PendingGatedHostWork work{storage};
+            work.writer = std::async(std::launch::async, [&]
+            {
+                return client.transact(remove ? "DeleteFxProfile 1 gate-profile" : "SaveFxProfile 1 gate-profile");
+            });
+            const bool entered = storage.waitUntilEntered();
+            work.reader = std::async(std::launch::async, [&]
+            {
+                return std::pair{control.runtimeSnapshot(), control.snapshot()};
+            });
+            const bool readable = work.reader.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+            storage.release();
+            const auto saved = work.writer.get();
+            const auto observed = work.reader.get();
+            BAFX_CHECK(entered && readable);
+            BAFX_CHECK(observed.second.fxProfiles.size() == before.fxProfiles.size());
+            BAFX_CHECK(observed.second.activeFxProfile == before.activeFxProfile);
+            BAFX_CHECK(observed.second.generation == 1U);
+            BAFX_CHECK(observed.first.configGeneration == 1U);
+            BAFX_CHECK(saved.succeeded() == !fail);
+            const auto after = control.snapshot();
+            BAFX_CHECK(after.generation == (fail ? 1U : 2U));
+            BAFX_CHECK(after.configGeneration == 1U);
+            BAFX_CHECK(after.fxProfiles.size() == (fail ? before.fxProfiles.size() : (remove ? 4U : 5U)));
+            BAFX_CHECK(bafx::config::toJson(after.config) == bafx::config::toJson(before.config));
+        }
+    }
+}
+
+BAFX_TEST(host_control_queued_pause_profile_and_shutdown_finish_after_a_gated_save)
+{
+    for (const auto operation : {"Pause", "ApplyFxProfile", "Shutdown"})
+    {
+        TemporaryConfigDirectory temporary;
+        auto initial = bafx::config::defaultConfig();
+        initial.background.mode = bafx::config::RenderMode::LightBackground;
+        GatedHostStorage storage;
+        bafx::windows::NamedPipeIpcServer::Options options;
+        options.pipeName = testPipeName();
+        bafx::desktop::HostControlPlane control(temporary.configPath(), initial, options, {},
+            bafx::windows::recordingCompatibleAvailabilityForBuild(26300U), {&storage, &GatedHostStorage::save});
+        BAFX_CHECK(control.start(false).serviceStarted);
+        bafx::windows::IpcClientOptions clientOptions;
+        clientOptions.pipeName = options.pipeName;
+        clientOptions.timeoutMilliseconds = 4'000U;
+        const bafx::windows::NamedPipeIpcClient client(clientOptions);
+        std::string command(operation);
+        if (command == "ApplyFxProfile")
+        {
+            command += " 2 " + control.snapshot().fxProfiles.front().name;
+        }
+        std::promise<void> secondStarted;
+        auto secondReady = secondStarted.get_future();
+        PendingGatedHostWork work{storage};
+        work.writer = std::async(std::launch::async, [&]
+        {
+            return client.transact(R"(SetConfig {"generation":1,"path":"effects.opacity","value":0.25})");
+        });
+        const bool entered = storage.waitUntilEntered();
+        work.secondWriter = std::async(std::launch::async, [&]
+        {
+            secondStarted.set_value();
+            return client.transact(command);
+        });
+        const bool queued = secondReady.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+        storage.release();
+        const auto saved = work.writer.get();
+        const auto next = work.secondWriter.get();
+        BAFX_CHECK(entered && queued && saved.succeeded() && next.succeeded());
+    }
 }

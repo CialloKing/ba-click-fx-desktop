@@ -1,5 +1,7 @@
 #include "host_control.hpp"
 
+#include <type_traits>
+
 #include "bafx/windows/portable_paths.hpp"
 #include "product/version.hpp"
 
@@ -17,6 +19,42 @@ namespace bafx::desktop
 {
 namespace
 {
+
+// Only command-side locks are timed; runtimeSnapshot keeps its original hot path.
+class MutationSpan final
+{
+public:
+    explicit MutationSpan(std::chrono::nanoseconds& elapsed) noexcept
+        : elapsed_(elapsed), started_(std::chrono::steady_clock::now())
+    {
+    }
+    ~MutationSpan()
+    {
+        elapsed_ += std::chrono::steady_clock::now() - started_;
+    }
+private:
+    std::chrono::nanoseconds& elapsed_;
+    std::chrono::steady_clock::time_point started_;
+};
+
+class TimedMutationLock final
+{
+public:
+    TimedMutationLock(std::mutex& mutex, std::chrono::nanoseconds& elapsed)
+        : lock_(mutex), span_(elapsed)
+    {
+    }
+private:
+    std::lock_guard<std::mutex> lock_;
+    MutationSpan span_;
+};
+
+template <typename Action>
+[[nodiscard]] auto measurePersistence(std::chrono::nanoseconds& elapsed, Action&& action)
+{
+    MutationSpan span(elapsed);
+    return action();
+}
 
 [[nodiscard]] std::string_view commandName(const bafx::windows::IpcCommand command) noexcept
 {
@@ -779,13 +817,15 @@ HostControlPlane::HostControlPlane(
     bafx::windows::NamedPipeIpcServer::Options ipcOptions,
     HostSystemIntegration systemIntegration,
     bafx::windows::RecordingCompatibleAvailability
-        recordingCompatibleAvailability)
+        recordingCompatibleAvailability,
+    HostStorage storage)
     : configPath_(std::move(configPath))
-    , fxProfileStore_(configPath_.parent_path() / L"fx-profiles")
+    , fxProfileStore_(std::make_shared<FxProfileStore>(configPath_.parent_path() / L"fx-profiles"))
     , config_(std::move(initialConfig))
     , applicationRules_(config_.applicationRules)
     , recordingCompatibleAvailability_(recordingCompatibleAvailability)
     , systemIntegration_(systemIntegration)
+    , storage_(storage)
     , ipc_([this](const bafx::windows::IpcRequest& request)
            {
                return handle(request);
@@ -823,6 +863,51 @@ HostControlStartResult HostControlPlane::start(
         }
     }
     return HostControlStartResult{appliedGeneration, serviceStarted};
+}
+
+bafx::config::ConfigSaveResult HostControlPlane::saveConfiguration(
+    const bafx::config::Config& candidate)
+{
+    MutationSpan span(mutationPersistenceTime_);
+    return storage_.saveConfig == nullptr
+        ? bafx::config::saveConfigAtomic(configPath_, candidate)
+        : storage_.saveConfig(storage_.context, configPath_, candidate);
+}
+
+bool HostControlPlane::generationMatches(const std::uint64_t expected)
+{
+    TimedMutationLock lock(mutex_, mutationStateLockTime_);
+    return expected == generation_;
+}
+
+bafx::config::ConfigSaveResult HostControlPlane::persistAndPublish(
+    bafx::config::Config candidate, const bool renderConfigChanged,
+    const bool configureApplicationRules)
+{
+    // mutationMutex_ spans validation, external work, persistence and publication.
+    // No other command can invalidate the generation after the file is replaced.
+    const auto saved = saveConfiguration(candidate);
+    if (!saved.succeeded())
+    {
+        return saved;
+    }
+    {
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
+        if (configureApplicationRules)
+        {
+            applicationRules_.configure(candidate.applicationRules);
+        }
+        // Prepare the copy before saving; publication cannot allocate midway.
+        static_assert(std::is_nothrow_swappable_v<bafx::config::Config>);
+        std::swap(config_, candidate);
+        ++generation_;
+        if (renderConfigChanged)
+        {
+            ++configGeneration_;
+        }
+    }
+    // Destroy the previous configuration after releasing the render reader lock.
+    return saved;
 }
 
 void HostControlPlane::normalizeRecordingCompatibleStartup() noexcept
@@ -943,8 +1028,18 @@ HostRuntimeSnapshot HostControlPlane::runtimeSnapshot() const
 
 HostStateSnapshot HostControlPlane::snapshot() const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return snapshotLocked();
+    HostStateSnapshot result;
+    std::shared_ptr<const FxProfileStore> profiles;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        result = snapshotLocked();
+        profiles = fxProfileStore_;
+    }
+    // Match against the same published config/catalog pair outside the reader lock.
+    result.fxProfiles = profiles->summaries();
+    result.activeFxProfile = profiles->activeProfileName(result.config.effects);
+    result.fxProfileWarning = profiles->loadWarning();
+    return result;
 }
 
 HostStateSnapshot HostControlPlane::snapshotLocked() const
@@ -957,9 +1052,9 @@ HostStateSnapshot HostControlPlane::snapshotLocked() const
         ipc_.stopRequested() || hotkeyShutdownRequested_.load(),
         backgroundCaptureActive_,
         spout2RuntimeState_,
-        fxProfileStore_.summaries(),
-        fxProfileStore_.activeProfileName(config_.effects),
-        fxProfileStore_.loadWarning(),
+        {},
+        {},
+        {},
         applicationRules_.snapshot()};
 }
 
@@ -1121,12 +1216,21 @@ void HostControlPlane::logControlMutation(
         // Keep payload evidence bounded. It contains only the submitted product
         // command, never keyboard input, screenshots, or whole IPC responses.
         constexpr std::size_t maximumRequestBytes = 4'096U;
+        const auto lockUs = std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
+            mutationStateLockTime_).count());
+        const auto persistUs = std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
+            mutationPersistenceTime_).count());
+        const auto transactionUs = std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - mutationStartedAt_).count());
         const std::array fields{
             bafx::windows::DiagnosticField{"Control.Source", source},
             bafx::windows::DiagnosticField{"Control.Command", command},
             bafx::windows::DiagnosticField{"Control.Succeeded", response.succeeded ? "true" : "false"},
             bafx::windows::DiagnosticField{"Control.StateChanged", before.generation != after.generation ? "true" : "false"},
             bafx::windows::DiagnosticField{"Control.ElapsedMs", elapsed},
+            bafx::windows::DiagnosticField{"Control.Transaction.TotalUs", transactionUs},
+            bafx::windows::DiagnosticField{"Control.Transaction.StateLockHeldUs", lockUs},
+            bafx::windows::DiagnosticField{"Control.Transaction.PersistenceUs", persistUs},
             bafx::windows::DiagnosticField{"Control.Generation.Before", oldGeneration},
             bafx::windows::DiagnosticField{"Control.Generation.After", newGeneration},
             bafx::windows::DiagnosticField{"Configuration.Generation", configGeneration},
@@ -1170,6 +1274,9 @@ bafx::windows::IpcResponse HostControlPlane::handle(
         {
         }
         const auto startedAt = GetTickCount64();
+        mutationStartedAt_ = std::chrono::steady_clock::now();
+        mutationStateLockTime_ = {};
+        mutationPersistenceTime_ = {};
         auto response = dispatch(request);
         if (before.has_value())
         {
@@ -1345,10 +1452,12 @@ std::string HostControlPlane::takeHotkeyError()
 
 bafx::windows::IpcResponse HostControlPlane::setPaused(const bool paused)
 {
-    std::lock_guard lock(mutex_);
-    paused_ = paused;
-    ++generation_;
-    return bafx::windows::IpcResponse::success(stateJson(snapshotLocked()));
+    {
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
+        paused_ = paused;
+        ++generation_;
+    }
+    return bafx::windows::IpcResponse::success(stateJson(snapshot()));
 }
 
 void HostControlPlane::runHotkeyActions() noexcept
@@ -1378,6 +1487,9 @@ void HostControlPlane::runHotkeyActions() noexcept
             }
             const HostStateSnapshot state = snapshot();
             const auto startedAt = GetTickCount64();
+            mutationStartedAt_ = std::chrono::steady_clock::now();
+            mutationStateLockTime_ = {};
+            mutationPersistenceTime_ = {};
             bafx::windows::IpcResponse result;
             switch (event.first)
             {
@@ -1477,7 +1589,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetFxParams(
 {
     bafx::config::Config baseConfig;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
         baseConfig = config_;
     }
 
@@ -1520,24 +1632,20 @@ bafx::windows::IpcResponse HostControlPlane::handleSetFxParams(
             "FX parameter patch generation is required");
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (*expectedGeneration != generation_)
+    if (!generationMatches(*expectedGeneration))
     {
         return bafx::windows::IpcResponse::failure(
             "generation_conflict",
             "control state generation changed; refresh before retrying");
     }
     const bafx::config::ConfigSaveResult saved =
-        bafx::config::saveConfigAtomic(configPath_, candidate);
+        persistAndPublish(candidate);
     if (!saved.succeeded())
     {
         return bafx::windows::IpcResponse::failure(
             "config_write_failed",
             saved.message.empty() ? "configuration could not be saved" : saved.message);
     }
-    config_ = candidate;
-    ++generation_;
-    ++configGeneration_;
     if (candidate.background.mode
         == bafx::config::RenderMode::RecordingCompatible)
     {
@@ -1548,31 +1656,27 @@ bafx::windows::IpcResponse HostControlPlane::handleSetFxParams(
             "available");
     }
     return bafx::windows::IpcResponse::success(
-        bafx::config::getFxConfig(config_, false));
+        bafx::config::getFxConfig(candidate, false));
 }
 
 bafx::windows::IpcResponse HostControlPlane::handleResetFxConfig() noexcept
 {
     bafx::config::Config candidate;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
         candidate = config_;
     }
     candidate.effects = bafx::config::resetFxConfig().effects;
-    std::lock_guard<std::mutex> lock(mutex_);
     const bafx::config::ConfigSaveResult saved =
-        bafx::config::saveConfigAtomic(configPath_, candidate);
+        persistAndPublish(candidate);
     if (!saved.succeeded())
     {
         return bafx::windows::IpcResponse::failure(
             "config_write_failed",
             saved.message.empty() ? "FX defaults could not be saved" : saved.message);
     }
-    config_ = candidate;
-    ++generation_;
-    ++configGeneration_;
     return bafx::windows::IpcResponse::success(
-        bafx::config::getFxConfig(config_, false));
+        bafx::config::getFxConfig(candidate, false));
 }
 
 bafx::windows::IpcResponse HostControlPlane::handleFxProfileMutation(
@@ -1590,76 +1694,68 @@ bafx::windows::IpcResponse HostControlPlane::handleFxProfileMutation(
                 : request.error);
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (*request.generation != generation_)
+    if (!generationMatches(*request.generation))
     {
         return bafx::windows::IpcResponse::failure(
             "generation_conflict",
             "control state generation changed; refresh before retrying");
     }
-
-    if (command == bafx::windows::IpcCommand::SaveFxProfile)
+    std::shared_ptr<const FxProfileStore> published;
+    bafx::config::Config candidate;
     {
-        const FxProfileStoreResult saved = fxProfileStore_.save(
-            request.name,
-            config_.effects);
-        if (!saved.succeeded())
-        {
-            return profileStoreFailure(saved);
-        }
-        ++generation_;
-        // Saving the catalog advances optimistic control state but leaves the
-        // render configuration generation stable.
-        return bafx::windows::IpcResponse::success(
-            stateJson(snapshotLocked()));
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
+        published = fxProfileStore_;
+        candidate = config_;
     }
-
-    if (command == bafx::windows::IpcCommand::DeleteFxProfile)
+    if (command == bafx::windows::IpcCommand::SaveFxProfile
+        || command == bafx::windows::IpcCommand::DeleteFxProfile)
     {
-        const FxProfileStoreResult removed = fxProfileStore_.remove(
-            request.name);
-        if (!removed.succeeded())
+        // Readers retain the old immutable directory throughout file I/O.
+        auto next = std::make_shared<FxProfileStore>(*published);
+        const auto result = measurePersistence(mutationPersistenceTime_, [&]
         {
-            return profileStoreFailure(removed);
+            if (command == bafx::windows::IpcCommand::SaveFxProfile)
+            {
+                return storage_.saveProfile == nullptr
+                    ? next->save(request.name, candidate.effects)
+                    : storage_.saveProfile(storage_.context, *next, request.name, candidate.effects);
+            }
+            return storage_.removeProfile == nullptr
+                ? next->remove(request.name)
+                : storage_.removeProfile(storage_.context, *next, request.name);
+        });
+        if (!result.succeeded())
+        {
+            return profileStoreFailure(result);
         }
-        ++generation_;
-        // Deleting a catalog entry leaves the currently applied effects
-        // untouched, so it must not invalidate render/capture state.
-        return bafx::windows::IpcResponse::success(
-            stateJson(snapshotLocked()));
+        {
+            TimedMutationLock lock(mutex_, mutationStateLockTime_);
+            fxProfileStore_ = std::move(next);
+            // Catalog edits do not invalidate simulation/render configuration.
+            ++generation_;
+        }
+        return bafx::windows::IpcResponse::success(stateJson(snapshot()));
     }
-
     if (command != bafx::windows::IpcCommand::ApplyFxProfile)
     {
         return bafx::windows::IpcResponse::failure(
-            "invalid_fx_profile",
-            "effects profile command is not supported");
+            "invalid_fx_profile", "effects profile command is not supported");
     }
-
-    const FxProfile* profile = fxProfileStore_.find(request.name);
+    const FxProfile* profile = published->find(request.name);
     if (profile == nullptr)
     {
         return bafx::windows::IpcResponse::failure(
-            "fx_profile_not_found",
-            "effects profile does not exist");
+            "fx_profile_not_found", "effects profile does not exist");
     }
-    bafx::config::Config candidate = config_;
     candidate.effects = profile->effects;
-    const bafx::config::ConfigSaveResult saved =
-        bafx::config::saveConfigAtomic(configPath_, candidate);
+    const auto saved = persistAndPublish(candidate);
     if (!saved.succeeded())
     {
         return bafx::windows::IpcResponse::failure(
             "config_write_failed",
-            saved.message.empty()
-                ? "effects profile could not be applied"
-                : saved.message);
+            saved.message.empty() ? "effects profile could not be applied" : saved.message);
     }
-    config_ = std::move(candidate);
-    ++generation_;
-    ++configGeneration_;
-    return bafx::windows::IpcResponse::success(
-        stateJson(snapshotLocked()));
+    return bafx::windows::IpcResponse::success(stateJson(snapshot()));
 }
 
 bafx::windows::IpcResponse HostControlPlane::handleClearLogs() noexcept
@@ -1695,7 +1791,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
 {
     bafx::config::Config baseConfig;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
         baseConfig = config_;
     }
 
@@ -1752,9 +1848,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
             }
         }
     } prepared;
-    // This lock is destroyed before the rollback guard invokes the HWND owner.
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (expectedGeneration.has_value() && *expectedGeneration != generation_)
+    if (expectedGeneration.has_value() && !generationMatches(*expectedGeneration))
     {
         return bafx::windows::IpcResponse::failure(
             "generation_conflict",
@@ -1776,7 +1870,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
                 ? "recording-compatible-test: version-query-failed"
                 : "recording-compatible-test: unsupported-build",
             "recording-compatible",
-            bafx::config::toString(config_.background.mode),
+            bafx::config::toString(baseConfig.background.mode),
             reason);
         const std::string minimumBuild = std::to_string(
             bafx::windows::minimumRecordingCompatibleBuild);
@@ -1791,30 +1885,28 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
             message);
     }
 
-    const bool hotkeysChanged = candidate.hotkeys != config_.hotkeys;
+    const bool hotkeysChanged = candidate.hotkeys != baseConfig.hotkeys;
     auto renderCandidate = candidate;
-    renderCandidate.hotkeys = config_.hotkeys;
-    renderCandidate.applicationRules = config_.applicationRules;
+    renderCandidate.hotkeys = baseConfig.hotkeys;
+    renderCandidate.applicationRules = baseConfig.applicationRules;
     const bool renderConfigChanged = bafx::config::toJson(renderCandidate, false)
-        != bafx::config::toJson(config_, false);
+        != bafx::config::toJson(baseConfig, false);
     if (hotkeysChanged || registerHotkeys)
     {
         if (hotkeys_ == nullptr)
         {
             return bafx::windows::IpcResponse::failure("hotkeys_unavailable", "Host hotkeys are unavailable");
         }
-        lock.unlock();
         const auto staged = hotkeys_->invoke(HostHotkeys::Operation::Prepare, candidate.hotkeys);
         if (!staged.succeeded)
         {
             return bafx::windows::IpcResponse::failure("hotkey_registration_failed", staged.error);
         }
         prepared.manager = hotkeys_;
-        lock.lock();
     }
 
     const bool systemIntegrationChanged =
-        !startupRegistrationSettingsEqual(config_.system, candidate.system);
+        !startupRegistrationSettingsEqual(baseConfig.system, candidate.system);
     if (systemIntegrationChanged)
     {
         const bafx::windows::StartupRegistrationResult applied =
@@ -1839,19 +1931,19 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
     }
 
     const bafx::config::ConfigSaveResult saved =
-        bafx::config::saveConfigAtomic(configPath_, candidate);
+        persistAndPublish(candidate, renderConfigChanged, true);
     if (!saved.succeeded())
     {
         if (systemIntegrationChanged)
         {
             // The registry was changed first so a successful IPC response can
             // never expose a saved configuration whose external state differs.
-            // Restore the authoritative current config when the file commit
+            // Restore the frozen transaction base when the file commit
             // fails, and report compensation failure as the higher-risk error.
             const bafx::windows::StartupRegistrationResult compensated =
                 systemIntegration_.applyStartupRegistration(
                     systemIntegration_.context,
-                    config_.system,
+                    baseConfig.system,
                     HostSystemIntegrationPhase::Compensate);
             const std::string compensation = systemIntegrationResultDetails(
                 HostSystemIntegrationPhase::Compensate,
@@ -1876,15 +1968,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
             "config_write_failed",
             saved.message.empty() ? "configuration could not be saved" : saved.message);
     }
-    config_ = candidate;
-    applicationRules_.configure(config_.applicationRules);
-    ++generation_;
-    if (renderConfigChanged)
-    {
-        ++configGeneration_;
-    }
-    const std::string response = bafx::config::toJson(config_, false);
-    lock.unlock();
+    const std::string response = bafx::config::toJson(candidate, false);
     if (prepared.manager != nullptr)
     {
         const auto committed = hotkeys_->invoke(HostHotkeys::Operation::Commit);
@@ -1911,7 +1995,7 @@ bafx::windows::IpcResponse HostControlPlane::handleDisplayOverrideMutation(
 {
     bafx::config::Config baseConfig;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        TimedMutationLock lock(mutex_, mutationStateLockTime_);
         baseConfig = config_;
     }
 
@@ -1933,15 +2017,14 @@ bafx::windows::IpcResponse HostControlPlane::handleDisplayOverrideMutation(
             "display override generation is required");
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (*mutation.expectedGeneration != generation_)
+    if (!generationMatches(*mutation.expectedGeneration))
     {
         return bafx::windows::IpcResponse::failure(
             "generation_conflict",
             "control state generation changed; refresh before retrying");
     }
     const bafx::config::ConfigSaveResult saved =
-        bafx::config::saveConfigAtomic(configPath_, mutation.config);
+        persistAndPublish(mutation.config);
     if (!saved.succeeded())
     {
         return bafx::windows::IpcResponse::failure(
@@ -1950,11 +2033,8 @@ bafx::windows::IpcResponse HostControlPlane::handleDisplayOverrideMutation(
                 ? "display override could not be saved"
                 : saved.message);
     }
-    config_ = mutation.config;
-    ++generation_;
-    ++configGeneration_;
     return bafx::windows::IpcResponse::success(
-        bafx::config::toJson(config_, false));
+        bafx::config::toJson(mutation.config, false));
 }
 
 std::string HostControlPlane::stateJson(const HostStateSnapshot& state)
