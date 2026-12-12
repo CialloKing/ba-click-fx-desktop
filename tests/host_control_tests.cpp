@@ -260,9 +260,10 @@ BAFX_TEST(host_control_runtime_snapshot_preserves_runtime_state)
     const bafx::desktop::HostRuntimeSnapshot runtime =
         control.runtimeSnapshot();
     BAFX_CHECK(runtime.configGeneration == 1U);
+    BAFX_CHECK(control.runtimeSnapshot().config == runtime.config);
     BAFX_CHECK(!runtime.paused);
     BAFX_CHECK(!runtime.shutdownRequested);
-    checkEffectsEqual(runtime.config.effects, initial.effects);
+    checkEffectsEqual(runtime.config->effects, initial.effects);
 
     const bafx::desktop::HostStateSnapshot full = control.snapshot();
     BAFX_CHECK(full.fxProfiles.size() == 4U);
@@ -1749,7 +1750,8 @@ BAFX_TEST(host_control_slow_and_failed_saves_publish_complete_snapshots_without_
             const auto saved = work.writer.get();
             const auto observed = work.reader.get();
             bafx::test::check(entered && readable, std::string(request) + ": " + saved.errorCode + ": " + saved.errorMessage);
-            BAFX_CHECK(observed.first.config.effects.opacity == 0.75F);
+            BAFX_CHECK(observed.first.config->effects.opacity == 0.75F);
+            BAFX_CHECK((control.runtimeSnapshot().config == observed.first.config) == fail);
             BAFX_CHECK(observed.first.configGeneration == 1U);
             BAFX_CHECK(observed.second.config.effects.opacity == 0.75F);
             BAFX_CHECK(observed.second.generation == 1U);

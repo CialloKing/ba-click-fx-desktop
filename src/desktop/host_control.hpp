@@ -37,7 +37,8 @@ struct Spout2RuntimeState final
 
 struct HostRuntimeSnapshot final
 {
-    bafx::config::Config config{};
+    // Keep the exact published revision alive across a concurrent settings save.
+    std::shared_ptr<const bafx::config::Config> config;
     std::uint64_t configGeneration{0U};
     bool paused{false};
     bool shutdownRequested{false};
@@ -224,7 +225,7 @@ private:
         const bafx::config::Config& candidate);
     [[nodiscard]] bool generationMatches(std::uint64_t expected);
     [[nodiscard]] bafx::config::ConfigSaveResult persistAndPublish(
-        bafx::config::Config candidate, bool renderConfigChanged = true,
+        const bafx::config::Config& candidate, bool renderConfigChanged = true,
         bool configureApplicationRules = false);
     void normalizeRecordingCompatibleStartup() noexcept;
     void appendRecordingCompatibleDiagnostic(
@@ -252,7 +253,7 @@ private:
     std::string hotkeyActionError_{};
     std::filesystem::path configPath_{};
     std::shared_ptr<const FxProfileStore> fxProfileStore_;
-    bafx::config::Config config_{};
+    std::shared_ptr<const bafx::config::Config> config_;
     ApplicationRuleMonitor applicationRules_;
     std::uint64_t generation_{1U};
     std::uint64_t configGeneration_{1U};

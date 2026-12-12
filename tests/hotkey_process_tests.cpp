@@ -252,7 +252,7 @@ void run()
     press(VK_F22);
     until([&control]() { return control.snapshot().activeFxProfile == "轻量"; });
     press(VK_F23);
-    until([&control]() { return !control.runtimeSnapshot().config.input.trailOnlyWhilePressed; });
+    until([&control]() { return !control.runtimeSnapshot().config->input.trailOnlyWhilePressed; });
     check(!loadConfig(path).config.input.trailOnlyWhilePressed, "trail action was not persisted");
 
     bafx::windows::UniqueHandle locked(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,

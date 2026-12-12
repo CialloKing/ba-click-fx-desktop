@@ -2550,7 +2550,7 @@ int runApplication(
             // Cancel secondary permission requests before maintenance or device
             // recovery can observe the previous active capture intent.
             bafx::desktop::applySecondaryBackgroundCaptureRequest(displaySessions, displaySession,
-                makeBackgroundRequest(controlState.config), controlState.configGeneration,
+                makeBackgroundRequest(*controlState.config), controlState.configGeneration,
                 logPath, displayPowerUnavailable);
         }
         if (controlState.shutdownRequested
@@ -3225,7 +3225,7 @@ int runApplication(
             renderInvalidated =
                 scheduleCoordinatorTopologyCaptureRecovery(
                     loopObservedAt,
-                    isCaptureRequested(controlState.config),
+                    isCaptureRequested(*controlState.config),
                     "display-configuration")
                 || renderInvalidated;
         }
@@ -3385,7 +3385,7 @@ int runApplication(
         if (hostDisplayPowerBecameAvailable)
         {
             const bool captureRequested = isCaptureRequested(
-                controlState.config);
+                *controlState.config);
             const bool coordinatorEligible =
                 coordinatorPowerRecoveryEligible;
             coordinatorPowerRecoveryEligible = false;
@@ -3600,7 +3600,7 @@ int runApplication(
             renderInvalidated = true;
             if (configChanged)
             {
-                config = controlState.config;
+                config = *controlState.config;
                 hostWindow.setPointerButtonPolicy(
                     makePointerButtonPolicy(config.input));
                 configureBorderlessAccessMonitor(config, "configuration");
@@ -5203,7 +5203,7 @@ int runApplication(
             renderInvalidated =
                 scheduleCoordinatorTopologyCaptureRecovery(
                     wallTime,
-                    isCaptureRequested(controlState.config),
+                    isCaptureRequested(*controlState.config),
                     "session-stopped")
                 || renderInvalidated;
         }

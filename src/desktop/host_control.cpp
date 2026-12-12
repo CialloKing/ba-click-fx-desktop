@@ -1,7 +1,5 @@
 #include "host_control.hpp"
 
-#include <type_traits>
-
 #include "bafx/windows/portable_paths.hpp"
 #include "product/version.hpp"
 
@@ -11,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <span>
 #include <sstream>
 #include <utility>
@@ -821,8 +820,8 @@ HostControlPlane::HostControlPlane(
     HostStorage storage)
     : configPath_(std::move(configPath))
     , fxProfileStore_(std::make_shared<FxProfileStore>(configPath_.parent_path() / L"fx-profiles"))
-    , config_(std::move(initialConfig))
-    , applicationRules_(config_.applicationRules)
+    , config_(std::make_shared<const bafx::config::Config>(std::move(initialConfig)))
+    , applicationRules_(config_->applicationRules)
     , recordingCompatibleAvailability_(recordingCompatibleAvailability)
     , systemIntegration_(systemIntegration)
     , storage_(storage)
@@ -881,12 +880,23 @@ bool HostControlPlane::generationMatches(const std::uint64_t expected)
 }
 
 bafx::config::ConfigSaveResult HostControlPlane::persistAndPublish(
-    bafx::config::Config candidate, const bool renderConfigChanged,
+    const bafx::config::Config& candidate, const bool renderConfigChanged,
     const bool configureApplicationRules)
 {
     // mutationMutex_ spans validation, external work, persistence and publication.
     // No other command can invalidate the generation after the file is replaced.
-    const auto saved = saveConfiguration(candidate);
+    // Allocate before replacing the file: failure must still allow startup/hotkey rollback.
+    std::shared_ptr<const bafx::config::Config> next;
+    try
+    {
+        next = std::make_shared<const bafx::config::Config>(candidate);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return bafx::config::ConfigSaveResult{bafx::config::ConfigStatus::WriteError,
+            "unable to allocate configuration snapshot"};
+    }
+    const auto saved = saveConfiguration(*next);
     if (!saved.succeeded())
     {
         return saved;
@@ -897,9 +907,7 @@ bafx::config::ConfigSaveResult HostControlPlane::persistAndPublish(
         {
             applicationRules_.configure(candidate.applicationRules);
         }
-        // Prepare the copy before saving; publication cannot allocate midway.
-        static_assert(std::is_nothrow_swappable_v<bafx::config::Config>);
-        std::swap(config_, candidate);
+        config_.swap(next);
         ++generation_;
         if (renderConfigChanged)
         {
@@ -912,7 +920,7 @@ bafx::config::ConfigSaveResult HostControlPlane::persistAndPublish(
 
 void HostControlPlane::normalizeRecordingCompatibleStartup() noexcept
 {
-    if (config_.background.mode
+    if (config_->background.mode
             != bafx::config::RenderMode::RecordingCompatible
         || recordingCompatibleAvailability_.supported)
     {
@@ -922,11 +930,11 @@ void HostControlPlane::normalizeRecordingCompatibleStartup() noexcept
     const std::string reason =
         bafx::windows::recordingCompatibleAvailabilityReasonName(
             recordingCompatibleAvailability_.reason);
-    bafx::config::Config fallback = config_;
+    bafx::config::Config fallback = *config_;
     fallback.background.mode = bafx::config::RenderMode::LightBackground;
     const bafx::config::ConfigSaveResult saved =
         bafx::config::saveConfigAtomic(configPath_, fallback);
-    config_ = std::move(fallback);
+    config_ = std::make_shared<const bafx::config::Config>(std::move(fallback));
     appendRecordingCompatibleDiagnostic(
         "recording-compatible-test: fallback",
         "recording-compatible",
@@ -1045,7 +1053,7 @@ HostStateSnapshot HostControlPlane::snapshot() const
 HostStateSnapshot HostControlPlane::snapshotLocked() const
 {
     return HostStateSnapshot{
-        config_,
+        *config_,
         generation_,
         configGeneration_,
         paused_,
@@ -1096,7 +1104,7 @@ DisplayStateSnapshot HostControlPlane::displaySnapshot() const
     }
 
     for (const bafx::config::DisplayOverrideConfig& overrideConfig :
-         config_.display.overrides)
+         config_->display.overrides)
     {
         const bool connected = std::ranges::any_of(
             displayRuntimeSummary_.sessions,
@@ -1159,7 +1167,7 @@ HostStateSnapshot HostControlPlane::auditSnapshot() const
 {
     std::lock_guard lock(mutex_);
     // Auditing needs no Profile catalog or presentation strings.
-    return HostStateSnapshot{.config = config_, .generation = generation_,
+    return HostStateSnapshot{.config = *config_, .generation = generation_,
         .configGeneration = configGeneration_, .paused = paused_};
 }
 
@@ -1590,7 +1598,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetFxParams(
     bafx::config::Config baseConfig;
     {
         TimedMutationLock lock(mutex_, mutationStateLockTime_);
-        baseConfig = config_;
+        baseConfig = *config_;
     }
 
     bafx::config::Config candidate{};
@@ -1664,7 +1672,7 @@ bafx::windows::IpcResponse HostControlPlane::handleResetFxConfig() noexcept
     bafx::config::Config candidate;
     {
         TimedMutationLock lock(mutex_, mutationStateLockTime_);
-        candidate = config_;
+        candidate = *config_;
     }
     candidate.effects = bafx::config::resetFxConfig().effects;
     const bafx::config::ConfigSaveResult saved =
@@ -1705,7 +1713,7 @@ bafx::windows::IpcResponse HostControlPlane::handleFxProfileMutation(
     {
         TimedMutationLock lock(mutex_, mutationStateLockTime_);
         published = fxProfileStore_;
-        candidate = config_;
+        candidate = *config_;
     }
     if (command == bafx::windows::IpcCommand::SaveFxProfile
         || command == bafx::windows::IpcCommand::DeleteFxProfile)
@@ -1792,7 +1800,7 @@ bafx::windows::IpcResponse HostControlPlane::handleSetConfig(
     bafx::config::Config baseConfig;
     {
         TimedMutationLock lock(mutex_, mutationStateLockTime_);
-        baseConfig = config_;
+        baseConfig = *config_;
     }
 
     const bafx::config::ConfigPatchResult patch =
@@ -1996,7 +2004,7 @@ bafx::windows::IpcResponse HostControlPlane::handleDisplayOverrideMutation(
     bafx::config::Config baseConfig;
     {
         TimedMutationLock lock(mutex_, mutationStateLockTime_);
-        baseConfig = config_;
+        baseConfig = *config_;
     }
 
     const bafx::config::ConfigPatchResult mutation = remove
