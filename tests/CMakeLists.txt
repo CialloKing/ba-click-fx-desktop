@@ -96,6 +96,13 @@ if(Python3_Interpreter_FOUND)
             WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     )
     add_test(
+        NAME web_replay_contract
+        COMMAND
+            "${Python3_EXECUTABLE}"
+            -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/web_replay_tests.py"
+    )
+    add_test(
         NAME unity_particle_fixture_contract
         COMMAND
             "${Python3_EXECUTABLE}"

@@ -5,6 +5,8 @@
 以下命令均从仓库根目录执行。诊断字段与支持边界见 [SUPPORT.md](../SUPPORT.md)，
 渲染细节见 [ARCHITECTURE.md](../ARCHITECTURE.md)，安装事务见 [ADR-0009](adr/0009-identity-installer-scheme-c.md)。
 
+仅使用 C++20 仿真与网格库时，可单独[安装 SDK 并运行回放对照](../sdk/README.md)。
+
 ## 构建与测试
 
 ### 源码构建前置条件

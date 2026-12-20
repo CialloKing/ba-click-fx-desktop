@@ -5,6 +5,8 @@
 Run commands from the repository root. See [SUPPORT.md](../SUPPORT.md) for diagnostics and evidence boundaries,
 [ARCHITECTURE.md](../ARCHITECTURE.md) for rendering, and [ADR-0009](adr/0009-identity-installer-scheme-c.md) for installation transactions.
 
+To use the C++20 simulation and mesh libraries independently, [install the SDK and run the replay example](../sdk/README.md).
+
 ## Building from source
 
 ### Prerequisites

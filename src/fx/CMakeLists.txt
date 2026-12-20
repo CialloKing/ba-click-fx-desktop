@@ -11,7 +11,7 @@ add_library(bafx::fx ALIAS bafx_fx)
 target_include_directories(
     bafx_fx
     PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
 target_compile_features(bafx_fx PUBLIC cxx_std_20)
 target_link_libraries(bafx_fx PUBLIC bafx::core)
