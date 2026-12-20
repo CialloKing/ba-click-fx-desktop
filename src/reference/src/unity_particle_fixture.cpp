@@ -2,6 +2,7 @@
 
 #include "bafx/core/color_space.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -166,6 +167,13 @@ bafx::fx::FrameSnapshot makeUnityParticleFixtureV2Snapshot(
     {
         snapshot.sprites.push_back(makeSprite(unityParticleObservations[index]));
     }
+    // The observation array records system order, not draw order. A fixture
+    // captures one click. Preserve both ring order and the later shard queue.
+    std::stable_partition(snapshot.sprites.begin(), snapshot.sprites.end(),
+        [](const fx::Sprite& sprite)
+        {
+            return sprite.kind == fx::SpriteKind::DissolveRing;
+        });
     return snapshot;
 }
 

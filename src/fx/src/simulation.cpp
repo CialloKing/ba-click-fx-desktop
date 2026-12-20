@@ -1069,29 +1069,6 @@ void Simulation::appendSnapshot(const Viewport viewport, const SimulationTime ti
 
     const ClickParticleStepStates particleStates = particleStepStatesAt(time);
     const SimulationTime snapshotTrailTime = trailTimeAt(time);
-    const ParticleStepState& centerDiskState = particleStates.centerDisk;
-    const float diskLifetimeSeconds = millisecondsToSeconds(
-        clickParticleSettings_.diskLifetimeMs);
-    if (layerVisibility_.centerDisk
-        && clickEffectEnabled_
-        && centerDiskState.burstEmitted
-        && centerDiskState.particleAgeSeconds <= diskLifetimeSeconds)
-    {
-        const float normalizedAge =
-            centerDiskState.particleAgeSeconds / diskLifetimeSeconds;
-        frame.sprites.push_back(Sprite{
-            SpriteKind::CenterDisk,
-            worldToScreen(effectOriginWorld_, viewport),
-            0.12F * diskSizeCurve(normalizedAge) * worldToPixels(viewport),
-            0.0F,
-            diskColor(normalizedAge),
-            2.0F,
-            0.0F,
-            0U,
-            4499,
-            true});
-    }
-
     const ParticleStepState& dissolveRingState =
         particleStates.dissolveRings;
     const float ringLifetimeSeconds = millisecondsToSeconds(
@@ -1129,6 +1106,31 @@ void Simulation::appendSnapshot(const Viewport viewport, const SimulationTime ti
                 4499,
                 true});
         }
+    }
+
+    // Cross2 attenuates the additive rings before Bloom. Both use queue 4499,
+    // so establish this order per click before the stable multi-click merge.
+    const ParticleStepState& centerDiskState = particleStates.centerDisk;
+    const float diskLifetimeSeconds = millisecondsToSeconds(
+        clickParticleSettings_.diskLifetimeMs);
+    if (layerVisibility_.centerDisk
+        && clickEffectEnabled_
+        && centerDiskState.burstEmitted
+        && centerDiskState.particleAgeSeconds <= diskLifetimeSeconds)
+    {
+        const float normalizedAge =
+            centerDiskState.particleAgeSeconds / diskLifetimeSeconds;
+        frame.sprites.push_back(Sprite{
+            SpriteKind::CenterDisk,
+            worldToScreen(effectOriginWorld_, viewport),
+            0.12F * diskSizeCurve(normalizedAge) * worldToPixels(viewport),
+            0.0F,
+            diskColor(normalizedAge),
+            2.0F,
+            0.0F,
+            0U,
+            4499,
+            true});
     }
 
     for (const MovingParticle& particle : triangles_)
