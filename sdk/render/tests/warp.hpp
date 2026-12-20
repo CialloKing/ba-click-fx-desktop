@@ -2,7 +2,7 @@
 #include <bafx/windows/fx_gpu_renderer.hpp>
 #include <bafx/windows/error.hpp>
 
-class Warp final
+class D3DReference final
 {
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
@@ -11,11 +11,12 @@ class Warp final
     bafx::fx::Viewport size{};
 
 public:
-    Warp()
+    explicit D3DReference(bool hardware)
     {
-        bafx::windows::throwIfFailed(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP,
+        const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+        bafx::windows::throwIfFailed(D3D11CreateDevice(nullptr, driver,
             nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-            &device, nullptr, &context), "D3D11CreateDevice(WARP)");
+            &device, nullptr, &context), "D3D11CreateDevice");
     }
 
     void draw(const bafx::fx::FrameSnapshot& frame, bafx::fx::Viewport view, float* out)

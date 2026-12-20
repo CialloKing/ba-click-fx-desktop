@@ -1475,12 +1475,27 @@ def _compare_slice(age_ms: int, unity_root: Path, native_root: Path, check_layer
     native_directory = _find_age_directory(native_root, age_ms)
     golden_image = _read_png(golden_path)
     native_image = _read_bound_preview(native_directory, "FinalOverlay")
+    layers = None
+    if check_layers:
+        age_record = next(
+            (entry for entry in manifest.get("ages", []) if int(entry.get("ageMs", -1)) == age_ms),
+            None,
+        )
+        if age_record is None:
+            raise ValidationError(f"{age_ms}ms: manifest has no age record")
+        layer_info = {entry["name"]: entry for entry in age_record.get("layers", [])}
+        layers = _layer_metrics(native_directory, layer_info)
+    fixture_case = manifest.get("case", {}).get("name", "click") == "unity-particle-fixture"
+    return compare_images(age_ms, golden_image, native_image, fixture_case=fixture_case, layers=layers)
+
+
+def compare_images(age_ms: int, golden_image: Image8, native_image: Image8, *,
+                   fixture_case: bool, layers: LayerMetrics | None = None) -> SliceResult:
+    """Apply the same visual gates to desktop and standalone renderer previews."""
     golden = _display_metrics(golden_image)
     native = _display_metrics(native_image)
     if (golden.width, golden.height) != (native.width, native.height):
         raise ValidationError(f"{age_ms}ms: Golden/native dimensions differ")
-    case_name = manifest.get("case", {}).get("name", "click")
-    fixture_case = case_name == "unity-particle-fixture"
     tolerance = (
         _unity_particle_fixture_tolerance(age_ms)
         if fixture_case
@@ -1503,18 +1518,7 @@ def _compare_slice(age_ms: int, unity_root: Path, native_root: Path, check_layer
         and chromaticity_error <= tolerance.chromaticity_l1
     )
 
-    layers = None
-    passed_layers = None
-    if check_layers:
-        age_record = next(
-            (entry for entry in manifest.get("ages", []) if int(entry.get("ageMs", -1)) == age_ms),
-            None,
-        )
-        if age_record is None:
-            raise ValidationError(f"{age_ms}ms: manifest has no age record")
-        layer_info = {entry["name"]: entry for entry in age_record.get("layers", [])}
-        layers = _layer_metrics(native_directory, layer_info)
-        passed_layers = not _layer_contract_failures(layers)
+    passed_layers = None if layers is None else not _layer_contract_failures(layers)
     pixel_difference = None
     passed_pixels = None
     if fixture_case:

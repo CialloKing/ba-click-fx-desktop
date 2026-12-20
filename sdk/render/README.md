@@ -22,7 +22,8 @@ ctest --test-dir build/render --output-on-failure
 
 - 默认随包构建并安装 `bafx::core` 和 `bafx::fx`。已有同一版桌面库时，配置时传
   `-DBAFX_RENDER_USE_INSTALLED_SDK=ON -DCMAKE_PREFIX_PATH=<BAFX 安装前缀>`，
-  即可仅构建渲染扩展。共享库需要以位置无关代码编译的依赖。
+  即可仅构建渲染扩展。点击的绘制顺序由 `bafx::fx` 生成，旧安装需用更新后的源码重新构建。
+  共享库需要以位置无关代码编译的依赖。
 - `-DBAFX_RENDER_GL=OFF` 可只构建 CPU 后端。默认无须链接系统 GL 库。
 - 测试默认关闭。启用时需 C 编译器，Windows 测试另需 Windows SDK 和 D3D11 WARP。
   测试用的窗口、EGL 加载器和 WARP 基准都不链接到渲染库。
@@ -110,6 +111,7 @@ Windows 测试使用 WGL，GLES 测试需将 `BAFX_EGL_DIR` 指向可信的 ANGL
 默认 CTest 运行 120 帧连续回放，不落盘。下例另存 18 帧大图并执行逐帧检查，
 需要 Python 3 和 NumPy。每个后端使用一个全新的目录，约占 0.9 GB。
 Windows Visual Studio 构建可在 PowerShell 中运行以下命令。
+有 D3D11 硬件设备时，可在循环中加上 `"d3d"`，使用桌面程序的硬件管线与 WARP 对照。
 
 ```powershell
 $exe = "build/render/Release/render_frames.exe"
@@ -135,3 +137,19 @@ Linux 单配置构建使用 `build/render/tests/render_frames`，将 Windows 生
 跨后端按整帧计算每项误差，每一帧都必须通过。缺帧、多帧、大小不符、非有限值、
 整组空基准、特效丢失或空帧残留会失败。报告分别列出误差峰值和完全相同的帧数。
 过滤、半精度舍入和三角形边界可造成局部差异。测试范围限于透明特效层。
+
+## 直接对照 Unity 截图
+
+另备 [Unity 基准](../../docs/UNITY_REFERENCE.md) 的 `Reference/Captures` 目录。
+先按上节生成每个后端的帧，再分别运行以下命令，替换截图路径与待测目录。
+
+```powershell
+python sdk/render/tests/verify_unity.py --unity-captures "D:/UnityProject/Reference/Captures" --frames build/gl --report build/gl-unity.json
+if ($LASTEXITCODE) { throw "Unity comparison failed" }
+```
+
+脚本核对 [清单](../../reference/unity-reference.json) 中的 SHA-256，并复用桌面版的
+[判定规则](../../tools/verify-golden-metrics.py)。10 个独立点击时刻检查黑底画面的亮度、
+覆盖、质心、径向分布和色度。其中 50、100、120、250、450 ms 另用固定粒子状态回放，
+对同一批截图追加像素误差检查，分离随机粒子位置和绘制误差。每个后端共 15 项检查。
+连续 120 帧和 3 个拖尾样本以 D3D11 WARP 为参照，没有对应的 Unity 截图。

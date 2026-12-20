@@ -50,7 +50,7 @@ fx::FrameSnapshot drag()
 
 void run(const std::string& mode, const std::filesystem::path& out)
 {
-    const bool useWarp = mode == "warp";
+    const bool useD3D = mode == "warp" || mode == "d3d";
     const bool gpu = mode == "gl" || mode == "gles";
     const auto api = !gpu ? render::Api::Cpu :
         mode == "gl" ? render::Api::OpenGL : render::Api::OpenGLES;
@@ -61,9 +61,9 @@ void run(const std::string& mode, const std::filesystem::path& out)
 #endif
     std::unique_ptr<render::Renderer> renderer;
 #ifdef _WIN32
-    std::unique_ptr<Warp> warp;
-    if (useWarp)
-        warp = std::make_unique<Warp>();
+    std::unique_ptr<D3DReference> d3d;
+    if (useD3D)
+        d3d = std::make_unique<D3DReference>(mode == "d3d");
     else
 #endif
     {
@@ -85,8 +85,8 @@ void run(const std::string& mode, const std::filesystem::path& out)
     const auto draw = [&](const fx::FrameSnapshot& frame, fx::Viewport view) {
         pixels.resize(static_cast<size_t>(view.width) * view.height * 4);
 #ifdef _WIN32
-        if (warp)
-            return warp->draw(frame, view, pixels.data());
+        if (d3d)
+            return d3d->draw(frame, view, pixels.data());
 #endif
         renderer->render(frame, view, pixels);
         check((renderer->texture() != 0) == gpu, "Invalid texture handle");
@@ -128,7 +128,7 @@ void run(const std::string& mode, const std::filesystem::path& out)
     // Run the same sequence through the C entry points and the C++ runtime.
     // The oracle is the production D3D11 FX-only path on a WARP device.
     std::unique_ptr<bafx_renderer, decltype(&bafx_render_destroy)> handle(nullptr, bafx_render_destroy);
-    if (!useWarp)
+    if (!useD3D)
     {
         bafx_renderer* value = nullptr;
         const int backend = !gpu ? BAFX_RENDER_CPU :
