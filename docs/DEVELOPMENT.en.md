@@ -232,6 +232,9 @@ real file replacement and uninstall acceptance in an isolated machine. See the [
 
 ## Maintenance entry points and automated tests
 
+For embedding the effects, build the optional [C++20 renderer and C ABI](../sdk/render/README.md).
+It provides CPU, OpenGL and OpenGL ES backends and a frame comparison tool. The desktop build still uses D3D11.
+
 | Responsibility | Source |
 |---|---|
 | Control Center window, commands and connection coordination | [`control_center_window.cpp`](../src/control-center/control_center_window.cpp) |
