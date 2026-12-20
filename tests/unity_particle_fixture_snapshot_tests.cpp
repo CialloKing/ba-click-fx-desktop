@@ -179,6 +179,10 @@ BAFX_TEST(unity_particle_fixture_v2_maps_each_locked_age_range)
         const FrameSnapshot snapshot =
             bafx::reference::makeUnityParticleFixtureV2Snapshot(ages[index]);
         BAFX_CHECK(snapshot.sprites.size() == totalCounts[index]);
+        BAFX_CHECK(snapshot.sprites[0].kind == SpriteKind::DissolveRing);
+        BAFX_CHECK(snapshot.sprites[1].kind == SpriteKind::DissolveRing);
+        BAFX_CHECK(snapshot.sprites[2].kind == (diskCounts[index] != 0U
+            ? SpriteKind::CenterDisk : SpriteKind::Triangle));
         BAFX_CHECK(
             spritesOfKind(snapshot, SpriteKind::CenterDisk).size()
             == diskCounts[index]);

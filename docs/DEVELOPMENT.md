@@ -220,6 +220,9 @@ Windows PowerShell 5.1 下运行 `tools/verify-installer-processes.ps1` 可验�
 
 ## 维护入口与自动测试
 
+将特效嵌入自己的程序时，可单独构建 [C++20 渲染 SDK 与 C ABI](../sdk/render/README.md)。
+该入口提供 CPU、OpenGL 和 OpenGL ES 后端及逐帧对照工具，默认桌面构建仍使用 D3D11。
+
 | 职责 | 代码入口 |
 |---|---|
 | 控制中心窗口、命令与连接协调 | [`control_center_window.cpp`](../src/control-center/control_center_window.cpp) |

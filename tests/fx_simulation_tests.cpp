@@ -145,6 +145,27 @@ BAFX_TEST(unity_click_timeline_has_expected_system_counts)
     BAFX_CHECK(countKind(frame, SpriteKind::DissolveRing) == 0U);
 }
 
+BAFX_TEST(overlapping_clicks_keep_ring_disk_order_per_instance)
+{
+    SimulationRuntime runtime(20260716U);
+    runtime.pointerDown(goldenCenter, goldenViewport, 0ns);
+    runtime.advance(20ms);
+    runtime.pointerUp(20ms);
+    const PointF second{goldenCenter.x + 10.0F, goldenCenter.y};
+    runtime.pointerDown(second, goldenViewport, 30ms);
+    runtime.advance(120ms);
+    const FrameSnapshot frame = runtime.snapshot(goldenViewport, 120ms);
+    BAFX_CHECK(frame.sprites.size() >= 6U);
+    for (std::size_t i = 0; i < 6U; ++i)
+    {
+        const auto& sprite = frame.sprites[i];
+        BAFX_CHECK(sprite.renderQueue == 4499);
+        BAFX_CHECK(sprite.kind == (i % 3U == 2U
+            ? SpriteKind::CenterDisk : SpriteKind::DissolveRing));
+        BAFX_CHECK_NEAR(sprite.centerPixels.x, i < 3U ? goldenCenter.x : second.x, 0.001F);
+    }
+}
+
 BAFX_TEST(core_effects_mode_keeps_non_bloom_effects)
 {
     Simulation simulation;

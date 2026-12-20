@@ -123,7 +123,8 @@ OS 指针输入；首次观察位置包含 shape offset 和观察前已累积的
 
 - 四张运行时纹理逐张执行有界 LZ4 解压并直接创建 immutable RGBA8/sRGB GPU 资源；上传后释放
   CPU texel。Host 不初始化 WIC，开发用 Capture 工具仍可用 WIC 输出验证 PNG。
-- 中心 disk 和圆环分别按原纹理通道、硬裁剪及 draw order 求值。
+- 中心 disk 和圆环分别按原纹理通道、硬裁剪及 draw order 求值。同一点击内先绘制两层溶解环，
+  再叠加中心 disk。两者同属队列 4499，稳定合并多个点击时保留各自的顺序。
 - Prefab 中 `ring`、`MeshTri`、`Ring (3)`、`Ring (4)` 是四个独立 ParticleSystem，分别对应中心
   disk、溶解环、点击碎片和距离发射拖拽碎片。原生实现分别保存前三个 Burst 系统的步进状态，并让
   每个拖拽碎片保存距离交点内插的出生时刻；这些状态不能合并成根对象的统一年龄。
