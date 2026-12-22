@@ -21,7 +21,10 @@ Both variants used separate build directories, leaving the existing IDE cache in
 执行命令 / Commands (PowerShell):
 
 ```powershell
-$env:VCPKG_ROOT = 'D:\C++project\SDK\vcpkg'
+if (-not $env:VCPKG_ROOT)
+{
+    $env:VCPKG_ROOT = (Resolve-Path -LiteralPath '..\SDK\vcpkg').Path
+}
 cmake --preset x64 -B build/ui-navigation-full -G "Visual Studio 18 2026" -DCMAKE_SYSTEM_VERSION:STRING=10.0.28000.0
 cmake --preset x64-slim -B build/ui-navigation-slim -G "Visual Studio 18 2026" -DCMAKE_SYSTEM_VERSION:STRING=10.0.28000.0
 foreach ($variant in @('full', 'slim'))

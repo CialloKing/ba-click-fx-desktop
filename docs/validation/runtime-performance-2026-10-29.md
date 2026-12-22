@@ -105,4 +105,4 @@ B 二进制 SHA-256：`2379d3d0b01fa99dc1284e28b856c8a63ff5a0623049aed0d0875d59c
 python tools/report-runtime-performance.py /absolute/path/to/new-capture
 ```
 
-旧的正式基线采集器及其干净工作区要求未修改。Raw Input 尝试使用 `3adb342` 的干净临时检出；应用将其作为本任务主检出，归档工具拒绝删除，故保留该检出。实现分支和本报告仍提交在原目录 `D:\C++project\ba-click-fx-desktop` 的 `codex/runtime-performance`。
+旧的正式基线采集器及其干净工作区要求未修改。Raw Input 尝试使用 `3adb342` 的干净临时检出；应用将其作为本任务主检出，归档工具拒绝删除，故保留该检出。实现和本报告均提交在原工作区的 `codex/runtime-performance` 分支。
