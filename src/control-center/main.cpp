@@ -2,6 +2,7 @@
 
 #include "bafx/windows/portable_paths.hpp"
 #include "bafx/windows/installer_maintenance.hpp"
+#include "bafx/windows/process_catalog.hpp"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -91,16 +92,39 @@ void recordStartupFailure(const std::wstring_view message) noexcept
     return UiMessage(TextId::Win32Failure, {std::to_wstring(error), message});
 }
 
-[[nodiscard]] bool activateExistingControlCenter() noexcept
+[[nodiscard]] bool activateExistingControlCenter(const LaunchOptions options) noexcept
 {
     // The caption contains the product version and is intentionally mutable.
     // The fixed class name is the stable single-instance activation contract.
-    const HWND existing = FindWindowW(
-        bafx::control_center::controlCenterWindowClassName.data(),
-        nullptr);
+    HWND existing = FindWindowW(controlCenterWindowClassName.data(), nullptr);
+    // The primary process owns the mutex before it creates its window. Only
+    // the duplicate login process waits, never the UI thread of the owner.
+    for (int retry = 0; options.startup && existing == nullptr && retry < 40; ++retry)
+    {
+        Sleep(50);
+        existing = FindWindowW(controlCenterWindowClassName.data(), nullptr);
+    }
     if (existing == nullptr)
     {
         return false;
+    }
+    if (options.startup)
+    {
+        // A different portable copy can own the session-wide window. Never
+        // ask it to start a Host from a directory the user did not register.
+        DWORD owner = 0;
+        GetWindowThreadProcessId(existing, &owner);
+        const auto target = bafx::windows::queryProcessExecutable(owner);
+        const auto self = bafx::windows::queryProcessExecutable(GetCurrentProcessId());
+        if (target.empty() || CompareStringOrdinal(target.c_str(), -1, self.c_str(), -1, TRUE) != CSTR_EQUAL
+            || !PostMessageW(existing, controlCenterStartupMessage, 0, 0))
+        {
+            return false;
+        }
+        if (options.minimized)
+        {
+            return true;
+        }
     }
     static_cast<void>(ShowWindow(existing, SW_RESTORE));
     static_cast<void>(SetForegroundWindow(existing));
@@ -155,12 +179,17 @@ int WINAPI wWinMain(
     {
         return bafx::windows::kInstallerMaintenanceExitCode;
     }
+    const LaunchOptions options = launchOptions();
     if (!instanceGuard.acquire())
     {
-        static_cast<void>(activateExistingControlCenter());
+        if (!activateExistingControlCenter(options) && options.startup)
+        {
+            logControlCenterLifecycle("Process.Startup.Failed", "startup-forwarding-failed", 1);
+            return 1;
+        }
         return 0;
     }
-    logControlCenterLifecycle("Process.Startup", launchOptions().startup ? "windows-startup" : "interactive");
+    logControlCenterLifecycle("Process.Startup", options.startup ? "windows-startup" : "interactive");
 
     try
     {
@@ -187,7 +216,6 @@ int WINAPI wWinMain(
     try
     {
         bafx::control_center::ControlCenterWindow window(instance);
-        const LaunchOptions options = launchOptions();
         const int effectiveShowCommand = options.minimized
             ? SW_SHOWMINIMIZED
             : showCommand;

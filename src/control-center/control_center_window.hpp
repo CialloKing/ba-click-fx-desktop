@@ -38,6 +38,7 @@ struct DisplayStatePollResult;
 // must remain stable when product versions or localized titles change.
 inline constexpr std::wstring_view controlCenterWindowClassName =
     L"BAFX.NativeControlCenter.Window.v1";
+inline constexpr UINT controlCenterStartupMessage = WM_APP + 3U;
 
 class ControlCenterWindow final
 {

@@ -681,6 +681,12 @@ LRESULT ControlCenterWindow::handleMessage(
 
     switch (message)
     {
+    case controlCenterStartupMessage:
+        if (!maintenanceClosing_ && !hostMutexPresent())
+        {
+            startHostFromBundle();
+        }
+        return 0;
     case WM_COMMAND:
         if (maintenanceClosing_)
         {
