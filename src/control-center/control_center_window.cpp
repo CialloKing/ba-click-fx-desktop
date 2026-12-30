@@ -566,7 +566,7 @@ bool ControlCenterWindow::create(
 
     if (startHostOnLaunch && !hostRunning_)
     {
-        startHostFromBundle();
+        startHostFromBundle(true);
     }
     else
     {
@@ -684,7 +684,7 @@ LRESULT ControlCenterWindow::handleMessage(
     case controlCenterStartupMessage:
         if (!maintenanceClosing_ && !hostMutexPresent())
         {
-            startHostFromBundle();
+            startHostFromBundle(true);
         }
         return 0;
     case WM_COMMAND:
@@ -2935,24 +2935,33 @@ void ControlCenterWindow::onTimer(const UINT_PTR timerId)
         // Let the last asynchronous attempt finish before reporting timeout.
         return;
     }
-    if (hostRetryAttempts_ == 0U)
+    KillTimer(window_, hostRetryTimerId);
+    hostStartPending_ = false;
+    hostRunning_ = hostMutexPresent();
+
+    // Give a slow login one more connection window. Launch again only when
+    // the original process is gone and no Host owns the mutex.
+    const bool login = loginAttempt_.has_value() && !maintenanceClosing_;
+    const bool retryLaunch = login && !hostRunning_ && loginLaunchFailed();
+    loginAttempt_.reset();
+    if (login && !retryLaunch)
     {
-        KillTimer(window_, hostRetryTimerId);
-        if (hostStartPending_)
-        {
-            hostStartPending_ = false;
-            hostRunning_ = hostMutexPresent();
-            updateHostLifecycleButton();
-            if (hostRunning_)
-            {
-                setError(TextId::HostServiceTimeout);
-            }
-            else
-            {
-                setError(TextId::HostStartTimeout);
-            }
-        }
+        scheduleHostRefreshRetry(true);
+        return;
     }
+    updateHostLifecycleButton();
+    if (!hostRunning_)
+    {
+        setText(hostVersionText_, TextId::HostVersionStopped);
+        setText(statusText_, TextId::HostNotRunning);
+    }
+    if (retryLaunch)
+    {
+        logControlCenterEvent("Host.LoginLaunchRetry");
+        startHostFromBundle();
+        return;
+    }
+    setError(hostRunning_ ? TextId::HostServiceTimeout : TextId::HostStartTimeout);
 }
 
 void ControlCenterWindow::requestDisplayStateRefresh() noexcept
@@ -3098,6 +3107,7 @@ void ControlCenterWindow::updateHostVersionText(const HostState& state)
 void ControlCenterWindow::rejectIncompatibleHostVersion(
     const HostState& state)
 {
+    loginAttempt_.reset();
     hostVersionBlocked_ = true;
     hostRunning_ = true;
     KillTimer(window_, patchTimerId);
@@ -3858,7 +3868,13 @@ void ControlCenterWindow::resetDefaults()
     sendCommand(defaultConfigRequest(config_.hotkeys));
 }
 
-void ControlCenterWindow::startHostFromBundle()
+bool ControlCenterWindow::loginLaunchFailed() const noexcept
+{
+    return loginAttempt_.has_value() && (loginAttempt_->get() == nullptr
+        || WaitForSingleObject(loginAttempt_->get(), 0U) == WAIT_OBJECT_0);
+}
+
+void ControlCenterWindow::startHostFromBundle(const bool windowsStartup)
 {
     if (bafx::windows::queryInstallerMaintenance(bafx::windows::executableDirectory())
         != bafx::windows::InstallerMaintenanceState::Idle)
@@ -3902,6 +3918,22 @@ void ControlCenterWindow::startHostFromBundle()
         return;
     }
 
+    const auto launchFailed = [this, windowsStartup](const UiMessage& error)
+    {
+        if (windowsStartup)
+        {
+            // Shell activation can be temporarily unavailable during sign-in.
+            // Reuse the connection timer so Stop and maintenance can cancel it.
+            loginAttempt_.emplace();
+            scheduleHostRefreshRetry(true);
+            if (hostStartPending_)
+            {
+                setInfo(TextId::RetryingLoginHost, error);
+                return;
+            }
+        }
+        setError(error);
+    };
     const PackageActivationIdentityResult packageIdentity =
         readPackageActivationState(hostPath.parent_path());
     if (packageIdentity.installStatePresent)
@@ -3919,10 +3951,18 @@ void ControlCenterWindow::startHostFromBundle()
             packageIdentity.identity->appUserModelId);
         if (!activation.succeeded())
         {
-            setError(
+            launchFailed(
                 UiMessage(TextId::PackageActivationFailedPrefix)
                 + hresultText(activation.result));
             return;
+        }
+        if (windowsStartup && activation.processId != 0U)
+        {
+            const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, activation.processId);
+            if (process != nullptr || GetLastError() == ERROR_INVALID_PARAMETER)
+            {
+                loginAttempt_.emplace(process);
+            }
         }
     }
     else
@@ -3947,12 +3987,16 @@ void ControlCenterWindow::startHostFromBundle()
                 &processInfo) == FALSE)
         {
             const DWORD error = GetLastError();
-            setError(UiMessage(TextId::PortableHostStartFailedPrefix)
+            launchFailed(UiMessage(TextId::PortableHostStartFailedPrefix)
                 + std::to_wstring(error));
             return;
         }
         CloseHandle(processInfo.hThread);
-        CloseHandle(processInfo.hProcess);
+        bafx::windows::UniqueHandle process(processInfo.hProcess);
+        if (windowsStartup)
+        {
+            loginAttempt_.emplace(std::move(process));
+        }
     }
 
     hostRunning_ = true;
@@ -3962,6 +4006,13 @@ void ControlCenterWindow::startHostFromBundle()
 
 void ControlCenterWindow::stopHost()
 {
+    if (loginLaunchFailed())
+    {
+        KillTimer(window_, hostRetryTimerId);
+        hostRetryAttempts_ = 0U;
+        hostStartPending_ = false;
+    }
+    loginAttempt_.reset();
     invalidateHostRefresh();
     trayMenuPending_ = false;
     if (hostShutdownPending_)
@@ -4059,6 +4110,7 @@ void ControlCenterWindow::scheduleHostRefreshRetry(const bool startPending) noex
     {
         hostRetryAttempts_ = 0U;
         hostStartPending_ = false;
+        loginAttempt_.reset();
         updateHostLifecycleButton();
     }
 }

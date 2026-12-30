@@ -387,7 +387,8 @@ private:
     void refreshObsPluginStatus();
     void openObsPluginPage();
 #endif
-    void startHostFromBundle();
+    void startHostFromBundle(bool windowsStartup = false);
+    [[nodiscard]] bool loginLaunchFailed() const noexcept;
     void stopHost();
     [[nodiscard]] bool hostMutexPresent() const noexcept;
     void scheduleHostRefreshRetry(bool startPending = false) noexcept;
@@ -644,6 +645,9 @@ private:
     std::unique_ptr<HostSnapshotPoller> hostSnapshotPoller_{};
     std::unique_ptr<bafx::release_update::ReleaseUpdateChecker> updateChecker_{};
     bafx::windows::UniqueHandle hostLifetimeMutex_{};
+    // Only the first login launch is eligible for retry. A null handle means
+    // activation failed or the process exited before it could be observed.
+    std::optional<bafx::windows::UniqueHandle> loginAttempt_;
     std::optional<PendingPatch> pendingPatch_{};
     bafx::config::Config config_{};
     std::vector<FxProfileState> fxProfiles_{};

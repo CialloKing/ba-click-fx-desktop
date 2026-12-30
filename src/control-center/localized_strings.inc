@@ -469,6 +469,7 @@ BAFX_TEXT(RepairInstallSuffix, L" 请重新运行当前安装器重新签名修�
 BAFX_TEXT(PackageActivationFailedPrefix, L"通过 Package Activation 启动 Host 失败，HRESULT：", L"Could not start Host through Package Activation. HRESULT: ")
 BAFX_TEXT(PortableHostStartFailedPrefix, L"启动 portable Host 失败，Win32 错误码：", L"Could not start portable Host. Win32 error: ")
 BAFX_TEXT(StartingHost, L"正在启动 Host", L"Starting Host")
+BAFX_TEXT(RetryingLoginHost, L"登录时未能启动 Host，稍后将自动重试一次", L"Host failed to start at sign-in. One retry is scheduled.")
 BAFX_TEXT(StartingHostHint, L"Host 初始化完成后会自动刷新。", L"Status will refresh automatically after Host initializes.")
 BAFX_TEXT(HostStopped, L"Host 已关闭", L"Host stopped")
 BAFX_TEXT(NoHostToStop, L"未发现需要关闭的 Host 进程。", L"No running Host process was found.")

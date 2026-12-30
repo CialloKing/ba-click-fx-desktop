@@ -143,6 +143,7 @@ void ControlCenterWindow::acceptHostSnapshot(HostSnapshotResult result)
         KillTimer(window_, hostRetryTimerId);
         hostRetryAttempts_ = 0U;
         hostStartPending_ = false;
+        loginAttempt_.reset();
         updateHostLifecycleButton();
         return;
     }
