@@ -256,6 +256,14 @@
 `BAFX.ControlCenter.exe`；Control Center 与 Host 是独立进程，关闭或退出控制窗口不会停止 Host。启用托盘隐藏后，
 通知区域图标可重新打开、暂停或恢复特效，也可单独退出 Control Center；Explorer 重启后会自动恢复该入口。
 
+安装版和便携版共用当前用户的一个 Windows 启动项。建议只在常用副本中开启“随 Windows 启动”。
+如果移动了便携版目录，或旧版误删了启动项，请从目标目录打开控制中心并启动一次 Host。
+只要该副本保存的自启设置仍然开启，Host 就会重新注册当前路径。关闭自启只会移除指向当前副本的启动命令。
+
+登录时，如果同一目录的控制中心已经打开，它会接收启动 Host 的请求。若首次启动失败或 Host 在连接前退出，
+控制中心会在等待连接后重试一次，并在 `BAFX.ControlCenter.log` 中记录 `Host.LoginLaunchRetry`。
+如果 Host 仍在初始化，控制中心会继续等待连接，避免重复启动。
+
 可用下列命令生成完整便携包。脚本会构建 Release Host 与 Control Center，并验证 ZIP 中的文件清单、
 校验和、可执行文件依赖和 Control Center 启动；输出包位于
 `artifacts\local\ba-click-fx-desktop-<version>-Portable-windows-x64.zip`：
@@ -284,8 +292,8 @@ Package 注册和 Control Center 快捷方式创建。安装完成后打开 Cont
 安装器（包括同版本修复）都会生成新的目标机证书并重新签署新的 `.msix`，不会复用旧包或旧证书。证书只按实际有效期判断：
 `NotAfter` 尚未到达时，即使剩余不足 30 天仍可使用；证书实际过期、缺失、损坏、签名不匹配或证书存储不一致时，仅无边框 WGC
 请求会 fail-closed 并回退 FX-only，Host 仍可启动。重新运行当前安装器进行重新签名修复；安装状态、Host、旧包或可信未签名模板不完整时会报错并保留材料。卸载可从开始菜单或 Windows“已安装的应用”执行，默认保留安装目录
-下的 `data` 用户配置；卸载会按安装用户 SID 删除本程序自己的 `BAFX Control Center` 开机启动值，
-不删除 Run 键或其他程序的启动项。需要无管理员权限时可改用 portable ZIP，但它没有 Package Identity。
+下的 `data` 用户配置。卸载器按安装用户 SID 查找 `BAFX Control Center` 启动项，仅在其命令指向本安装目录时删除该值。
+需要无管理员权限时可改用 portable ZIP，但它没有 Package Identity。
 
 从 0.3.4 起，安装器、卸载器和独立修复入口共用进程检查与维护保护：先确认完整 EXE 路径，再让控制中心保存快捷键草稿和待提交设置、退出，最后关闭 Host。
 控制中心保存失败、结果不明、无法核实进程身份或权限不足时，中止维护；请处理修改并退出对应实例后重试。
