@@ -72,14 +72,17 @@ private:
     return static_cast<DWORD>(value);
 }
 
-[[nodiscard]] StartupRegistrationResult removeRegistration() noexcept
+[[nodiscard]] LSTATUS queryRegistration(HKEY key, std::wstring& value);
+
+[[nodiscard]] StartupRegistrationResult removeRegistration(
+    const std::filesystem::path& executable)
 {
     RegistryKey key;
     const LSTATUS openStatus = RegOpenKeyExW(
         HKEY_CURRENT_USER,
         startupKeyPath,
         0U,
-        KEY_SET_VALUE,
+        KEY_QUERY_VALUE | KEY_SET_VALUE,
         key.receive());
     if (openStatus == ERROR_FILE_NOT_FOUND)
     {
@@ -92,6 +95,29 @@ private:
         return failure(
             StartupRegistrationOperation::OpenKey,
             static_cast<DWORD>(openStatus));
+    }
+
+    // Installed and portable copies share a Run value. A fresh configuration
+    // must not remove another copy's command, even when their filenames match.
+    std::wstring existing;
+    const LSTATUS queryStatus = queryRegistration(key.get(), existing);
+    if (queryStatus != ERROR_SUCCESS && queryStatus != ERROR_FILE_NOT_FOUND
+        && queryStatus != ERROR_DATATYPE_MISMATCH)
+    {
+        return failure(StartupRegistrationOperation::QueryValue, static_cast<DWORD>(queryStatus));
+    }
+    const auto matches = [&](const bool minimized)
+    {
+        const auto command = controlCenterStartupCommandLine(executable, minimized);
+        return !command.empty()
+            && CompareStringOrdinal(existing.c_str(), -1, command.c_str(), -1, TRUE) == CSTR_EQUAL;
+    };
+    if (queryStatus != ERROR_SUCCESS || (!matches(false) && !matches(true)))
+    {
+        return StartupRegistrationResult
+        {
+            StartupRegistrationStatus::Unchanged,
+            StartupRegistrationOperation::QueryValue};
     }
 
     const LSTATUS deleteStatus = RegDeleteValueW(key.get(), startupValueName);
@@ -206,7 +232,7 @@ StartupRegistrationResult applyControlCenterStartupRegistration(
     {
         if (!enabled)
         {
-            return removeRegistration();
+            return removeRegistration(executable);
         }
 
         std::wstring commandLine = controlCenterStartupCommandLine(
