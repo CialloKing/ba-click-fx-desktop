@@ -1,5 +1,17 @@
 # 变更记录
 
+## 0.3.6 - 2026-12-30
+
+- 修复登录时控制中心已经打开或正在启动，导致 Host 没有启动的问题。同一目录的控制中心会接收启动请求，并保留最小化状态。
+- 登录时若 Host 启动失败或在首次连接前退出，控制中心会等待后重试一次。进程仍在初始化时只延长连接等待，避免重复启动。
+- 安装版与便携版共用一个启动项。关闭自启或卸载时会核对目标路径，保留其他目录的启动命令。若旧版已误删启动项，在开启自启的副本中启动一次 Host 即可恢复。
+- 修正单次点击的绘制顺序，先画溶解环，再叠加中心圆盘。配置保持 schema 21，无须重建预设。
+- 新增可独立构建的 [C++20 仿真 SDK](sdk/README.md) 和[嵌入式渲染 SDK](sdk/render/README.md)，提供 CPU、OpenGL、OpenGL ES 后端、C 接口及回放对照工具。桌面版继续使用 D3D11。
+
+**Windows sign-in and click rendering.** An open or starting Control Center can now receive a sign-in request from the same copy. If Host fails to start or exits before connecting, Control Center retries once. A slow process gets more time to connect. Disabling startup or uninstalling preserves entries owned by other copies. To restore a missing entry, start Host once from the copy with startup enabled.
+
+Each click now draws the dissolve rings before the center disk. Settings remain at schema 21. The source tree adds standalone C++20 simulation and rendering SDKs, CPU, OpenGL and OpenGL ES backends, a C API and replay comparison tools. The desktop app continues to use D3D11.
+
 ## 0.3.5 - 2026-12-13
 
 - 连续同材质粒子合批绘制，保留原有混合顺序、拖尾插入位置和默认视觉参数；复用模拟快照、拖尾网格和指针输入缓冲。
