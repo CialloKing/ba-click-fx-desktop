@@ -375,8 +375,17 @@ function Remove-StartupValueFromLoadedHive
             return
         }
 
-        # DeleteValue with throwOnMissingValue=false keeps repeated uninstall
-        # attempts idempotent and never removes neighboring startup entries.
+        # A portable copy can own the same value in either a loaded or offline hive.
+        $command = $runKey.GetValue('BAFX Control Center', $null,
+            [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $target = Join-Path $script:installRoot 'BAFX.ControlCenter.exe'
+        $expected = '"{0}" --startup' -f $target
+        if ($command -isnot [string] -or
+            $command -notin @($expected, "$expected --minimized"))
+        {
+            return
+        }
+
         $runKey.DeleteValue('BAFX Control Center', $false)
         if ('BAFX Control Center' -in @($runKey.GetValueNames()))
         {

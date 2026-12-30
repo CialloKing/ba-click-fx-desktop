@@ -2744,6 +2744,10 @@ function Test-SparsePackageContract
         -Description 'offline registry hive command failures propagate'
     Assert-TextContains `
         -Text $startupValueCleanup `
+        -Pattern 'GetValue\(''BAFX Control Center''[\s\S]*\$script:installRoot ''BAFX\.ControlCenter\.exe''[\s\S]*--startup[\s\S]*-notin[\s\S]*--minimized[\s\S]*return[\s\S]*\.DeleteValue' `
+        -Description 'startup cleanup preserves a Run command belonging to a different copy'
+    Assert-TextContains `
+        -Text $startupValueCleanup `
         -Pattern '\.DeleteValue\(\s*''BAFX Control Center''\s*,\s*\$false\s*\)' `
         -Description 'startup cleanup removes only the BAFX Control Center value idempotently'
     Assert-TextContains `
